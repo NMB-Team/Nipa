@@ -43,14 +43,19 @@ class System {
 	public static var allowTimeout(get, set) : Bool;
 	public static var BACKGROUND_WINDOW = false;
 
+	/** Runs frames during native Windows move and resize drags when using Bael. **/
+	public static var liveWindowResize : Bool = true;
+
 	static var loopFunc : Void -> Void;
 	static var dismissErrors = false;
 	static var firstFramePresented = false;
 	static var displayReady = false;
 	static var displayReadyCallbacks : Array<Void -> Void> = [];
 	#if bael
-	static var processingWindowEvent = false;
+	static var pollingWindowEvents = false;
+	static var renderingLiveWindowFrame = false;
 	static var eventWatchThread : sys.thread.Thread;
+	static var queuedEvent = new LEvent();
 	#end
 
 	public static var delayWindowUntilFirstFrame = true;
@@ -80,32 +85,40 @@ class System {
 
 	#if bael
 	static function processWindowEvent( event : LEvent ) {
-		if( sys.thread.Thread.current() != eventWatchThread || event.type != WindowState )
+		if( sys.thread.Thread.current() != eventWatchThread || !pollingWindowEvents || !liveWindowResize )
 			return;
 
-		switch( event.state ) {
-		case Expose, Move, Resize, PixelResize:
-		default:
+		// sdl marks the expose events sent by its native move and resize loop
+		if( event.type != WindowState || event.state != Expose || event.value != 1 )
 			return;
-		}
-
-		if( processingWindowEvent )
+		if( renderingLiveWindowFrame || @:privateAccess HWindow.suppressWindowEventWatch )
 			return;
 
-		if( @:privateAccess HWindow.suppressWindowEventWatch )
-			return;
-
-		processingWindowEvent = true;
+		renderingLiveWindowFrame = true;
 		try {
-			@:privateAccess HWindow.dispatchEvent(event);
-			timeoutTick();
-			if( loopFunc != null ) loopFunc();
-			renderFrame();
+			if( @:privateAccess HWindow.syncLiveWindowSize(event.windowId) ) {
+				timeoutTick();
+				if( loopFunc != null ) loopFunc();
+				renderFrame();
+			}
 		} catch( e : Dynamic ) {
-			processingWindowEvent = false;
+			renderingLiveWindowFrame = false;
 			throw e;
 		}
-		processingWindowEvent = false;
+		renderingLiveWindowFrame = false;
+	}
+
+	static function pollWindowEvent() : Bool {
+		pollingWindowEvents = true;
+		var received;
+		try {
+			received = LPlatform.pollEvent(queuedEvent);
+		} catch( e : Dynamic ) {
+			pollingWindowEvents = false;
+			throw e;
+		}
+		pollingWindowEvents = false;
+		return received;
 	}
 	#end
 
@@ -120,7 +133,11 @@ class System {
 		#if usesys
 		haxe.System.emitEvents(@:privateAccess HWindow.dispatchEvent);
 		#elseif bael
-		LPlatform.processEvents(@:privateAccess HWindow.dispatchEvent);
+		while( pollWindowEvent() ) {
+			var handled = @:privateAccess HWindow.dispatchEvent(queuedEvent);
+			if( queuedEvent.type == Quit && handled )
+				break;
+		}
 		@:privateAccess HWindow.processRelativeMouseEvents();
 		#end
 

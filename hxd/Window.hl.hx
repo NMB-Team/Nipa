@@ -247,10 +247,39 @@ class Window {
 			#end
 		}
 		window.resize(width, height);
-		#end
+		syncWindowSize();
+		#else
 		windowWidth = width;
 		windowHeight = height;
 		for( f in resizeEvents ) f();
+		#end
+	}
+
+	/** Requests native client-area aspect ratio limits. Zero leaves a side unbounded. **/
+	public function setAspectRatio( minAspect : Float, maxAspect : Float ) : Bool {
+		#if bael
+		return window.setAspectRatio(minAspect, maxAspect);
+		#else
+		return false;
+		#end
+	}
+
+	/** Locks to a positive ratio, or to the current logical client size when omitted. **/
+	public function lockAspectRatio( ?aspect : Float ) : Bool {
+		#if bael
+		return window.lockAspectRatio(aspect);
+		#else
+		return false;
+		#end
+	}
+
+	/** Removes both native aspect ratio limits. **/
+	public function unlockAspectRatio() : Bool {
+		#if bael
+		return window.unlockAspectRatio();
+		#else
+		return false;
+		#end
 	}
 
 	public function setPosition(x: Int, y: Int) {
@@ -449,6 +478,27 @@ class Window {
 
 	var wasBlurred : Bool;
 
+	function syncWindowSize() {
+		final w = window.width;
+		final h = window.height;
+		if( w == windowWidth && h == windowHeight )
+			return;
+
+		windowWidth = w;
+		windowHeight = h;
+		onResize(null);
+	}
+
+	static function syncLiveWindowSize( windowId : Int ) : Bool {
+		for( w in windowList ) {
+			if( w.window.id == windowId ) {
+				w.syncWindowSize();
+				return true;
+			}
+		}
+		return false;
+	}
+
 	function onEvent( e : LEvent ) : Bool {
 		var eh = null;
 		switch( e.type ) {
@@ -458,21 +508,9 @@ class Window {
 				HSystem.notifyWindowShown();
 			case Expose:
 				HSystem.notifyWindowShown();
-
-				if( e.value == 1 ) {
-					final w = window.width;
-					final h = window.height;
-
-					if( w != windowWidth || h != windowHeight ) {
-						windowWidth = w;
-						windowHeight = h;
-						onResize(null);
-					}
-				}
 			case Resize:
-				windowWidth = e.mouseX;
-				windowHeight = e.mouseY;
-				onResize(null);
+				// queued sizes may predate the most recent live redraw
+				syncWindowSize();
 			case Focus:
 				wasBlurred = false;
 				event(new Event(EFocus));
@@ -823,14 +861,13 @@ class Window {
 		suppressWindowEventWatch = true;
 
 		try {
-			// No way to choose the screen in SDL, need to fit the window in the right screen before.
 			if(m != Windowed && monitor != null) {
 				window.displayMode = Windowed;
-				var mon = selectedMonitor();
-				if(mon != null) {
-					window.setPosition(mon.left, mon.top);
-					window.resize(mon.right-mon.left, mon.bottom-mon.top);
-				}
+				var mon = LPlatform.getDisplays()[monitor];
+
+				// sdl recognizes the display origin as a fullscreen target
+				if( mon != null )
+					window.setPosition(mon.x, mon.y);
 			}
 			if( m == ExclusiveFullscreen ) {
 				var dm = getBestDisplayMode(windowWidth, windowHeight, refreshRate);
@@ -950,15 +987,6 @@ class Window {
 			return f;
 		else
 			return l;
-	}
-
-	function selectedMonitor() : Dynamic {
-		var m = if(monitor == null) currentMonitorIndex else monitor;
-		#if bael
-		return LPlatform.getDisplays()[m];
-		#else
-		return null;
-		#end
 	}
 
 	function getBestDisplayMode(width:Int, height:Int, refreshRate:Null<Float>) {

@@ -33,6 +33,7 @@ class System {
 	public static var setCursor = setNativeCursor;
 	public static var allowTimeout(get, set) : Bool;
 	public static var BACKGROUND_WINDOW = false;
+	public static var liveWindowResize : Bool = true;
 	static var CLIPBOARD_TEXT : String = null;
 
 	public static function timeoutTick() : Void {

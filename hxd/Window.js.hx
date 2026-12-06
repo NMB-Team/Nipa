@@ -274,6 +274,18 @@ class Window {
 	public function resize( width : Int, height : Int ) : Void {
 	}
 
+	public function setAspectRatio( minAspect : Float, maxAspect : Float ) : Bool {
+		return false;
+	}
+
+	public function lockAspectRatio( ?aspect : Float ) : Bool {
+		return false;
+	}
+
+	public function unlockAspectRatio() : Bool {
+		return false;
+	}
+
 	public function setPosition(x: Int, y: Int) {
 	}
 

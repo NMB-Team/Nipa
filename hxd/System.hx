@@ -45,6 +45,7 @@ class System {
 		shows new windows behind the foreground window without activating them
 	**/
 	public static var BACKGROUND_WINDOW = false;
+	public static var liveWindowResize : Bool = true;
 
 	/**
 		If you have a time consuming calculus that might trigger a timeout, you can either disable timeouts with [allowTimeout] or call timeoutTick() frequently.
