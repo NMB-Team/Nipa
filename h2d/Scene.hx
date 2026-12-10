@@ -750,7 +750,7 @@ class Scene extends Layers implements h3d.IDrawable implements hxd.SceneEvents.I
 		ctx.globalAlpha = alpha;
 		var prevCtx = h3d.impl.RenderContext.get();
 		if( !inRender ) { // don't reset current tex stack
-			ctx.engine.begin();
+			ctx.engine.begin(true);
 			ctx.begin();
 		} else if( @:privateAccess ctx.targetFlipY == 0 )
 			ctx.begin(); // ctx was never init, most likely a new scene
@@ -919,7 +919,7 @@ class Scene extends Layers implements h3d.IDrawable implements hxd.SceneEvents.I
 		}
 
 		var tex = target.getTexture();
-		engine.begin();
+		engine.begin(true);
 		engine.pushTarget(tex);
 		engine.setRenderZone(Std.int(target.x), Std.int(target.y), hxd.Math.ceil(target.width), hxd.Math.ceil(target.height));
 

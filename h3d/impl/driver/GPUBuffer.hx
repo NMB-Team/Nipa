@@ -6,6 +6,8 @@ typedef GPUBuffer = {};
 typedef GPUBuffer = h3d.impl.driver.dx12.js.JSDriver.BufferData;
 #elseif js
 typedef GPUBuffer = js.html.webgl.Buffer;
+#elseif (bael && gfx_metal)
+typedef GPUBuffer = Dynamic;
 #elseif (bael && ((gfx_dx11 && (gfx_dx12 || gfx_vulkan || gfx_opengl)) || (gfx_dx12 && (gfx_vulkan || gfx_opengl)) || (gfx_vulkan && gfx_opengl)))
 typedef GPUBuffer = Dynamic;
 #elseif (bael && gfx_vulkan)

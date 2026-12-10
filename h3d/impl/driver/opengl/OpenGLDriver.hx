@@ -63,6 +63,10 @@ class OpenGLDriver extends Driver {
 	var supportsTimerQueries = false;
 	#if hl
 	var readbackCancels : Array<Void -> Void> = [];
+	// Opt-in CPU timing; present runs outside Cadence's main-loop timer.
+	var profilePresent = Sys.getEnv("BAEL_GL_PROFILE") != null;
+	var profilePresentMs = 0.;
+	var profilePresentSequence = 0;
 	#end
 	#end
 
@@ -2026,7 +2030,16 @@ class OpenGLDriver extends Driver {
 	override function present() {
 		#if bael
 		context.setPresentMode(cast hxd.Window.getInstance().presentMode);
+		#if hl
+		var presentStart = profilePresent ? haxe.Timer.stamp() : 0.;
+		#end
 		context.present();
+		#if hl
+		if( profilePresent ) {
+			profilePresentMs = (haxe.Timer.stamp() - presentStart) * 1000;
+			profilePresentSequence++;
+		}
+		#end
 		#elseif usesys
 		haxe.System.present();
 		#end

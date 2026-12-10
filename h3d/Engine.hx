@@ -360,7 +360,7 @@ class Engine {
 		if( !driver.isDisposed() ) driver.resize(width, height);
 	}
 
-	public function begin() {
+	public function begin( offscreen = false ) {
 		if( driver.isDisposed() || !driver.isFrameReady() )
 			return false;
 		// init
@@ -376,9 +376,12 @@ class Engine {
 		#end
 		mem.beginFrame();
 		driver.upscaling.latencyMarker(SimulationEnd);
-		driver.begin(hxd.Timer.frameCount);
+		if( offscreen )
+			driver.beginOffscreen(hxd.Timer.frameCount);
+		else
+			driver.begin(hxd.Timer.frameCount);
 		if( gpuTrace != null ) gpuTrace.poll(hxd.Timer.frameCount);
-		if( backgroundColor != null ) clear(backgroundColor, 1, 0);
+		if( !offscreen && backgroundColor != null ) clear(backgroundColor, 1, 0);
 		return true;
 	}
 
