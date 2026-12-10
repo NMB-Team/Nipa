@@ -1,5 +1,7 @@
 package h3d.impl.driver.metal;
 
+#if (hl && bael && gfx_metal)
+
 import h3d.impl.driver.Driver;
 import h3d.impl.driver.Feature;
 import h3d.impl.driver.GPUBuffer;
@@ -1548,3 +1550,5 @@ class MetalDriver extends Driver {
 		computeDispatch(Std.int(groupsX), Std.int(groupsY), Std.int(groupsZ), true);
 	}
 }
+
+#end
