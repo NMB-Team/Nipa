@@ -728,6 +728,7 @@ class RenderContext extends h3d.impl.RenderContext {
 				uploadBuffer = new h3d.Buffer(capacity, hxd.BufferFormat.XY_UV_RGBA, [Dynamic]);
 				uploadVertex = 0;
 			} else if( uploadVertex + nverts > uploadBuffer.vertices ) {
+				engine.driver.discardBuffer(uploadBuffer);
 				uploadVertex = 0;
 			}
 

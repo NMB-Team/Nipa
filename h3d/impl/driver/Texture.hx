@@ -6,6 +6,8 @@ typedef Texture = {};
 typedef Texture = h3d.impl.driver.dx12.js.JSDriver.TextureData;
 #elseif js
 typedef Texture = { t : js.html.webgl.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int #if multidriver, driver : Driver #end };
+#elseif (bael && gfx_metal)
+typedef Texture = Dynamic;
 #elseif (bael && ((gfx_dx11 && (gfx_dx12 || gfx_vulkan || gfx_opengl)) || (gfx_dx12 && (gfx_vulkan || gfx_opengl)) || (gfx_vulkan && gfx_opengl)))
 typedef Texture = Dynamic;
 #elseif (bael && gfx_vulkan)

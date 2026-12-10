@@ -16,7 +16,7 @@ final class DriverFactory {
 			#if (bael && gfx_vulkan)
 			case Vulkan: switch (f) { case BottomLeftCoords: false; default: true; };
 			#end
-			#if (js || usegl || (bael && (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan))))
+			#if (js || usegl || (bael && (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))))
 			case OpenGL | Auto: @:privateAccess h3d.impl.driver.opengl.OpenGLDriver.onFeatureRequested(f);
 			#end
 			default: false;
@@ -49,8 +49,14 @@ final class DriverFactory {
 				#else
 				throw "The selected Vulkan renderer was not compiled into Nipa";
 				#end
+			case Metal:
+				#if (hl && gfx_metal)
+				new h3d.impl.driver.metal.MetalDriver();
+				#else
+				throw "The selected Metal renderer was not compiled into Nipa";
+				#end
 			case OpenGL | Auto:
-				#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan))
+				#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))
 				new h3d.impl.driver.opengl.OpenGLDriver(antiAlias);
 				#else
 				throw "The selected OpenGL renderer was not compiled into Nipa";

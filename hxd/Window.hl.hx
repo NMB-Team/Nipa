@@ -135,6 +135,12 @@ class Window {
 		if (hidden) sdlFlags |= WindowFlags.SDL_WINDOW_HIDDEN;
 		else sdlFlags |= WindowFlags.SDL_WINDOW_OCCLUDED;
 		if (flags != null && flags.background) sdlFlags |= WindowFlags.BAEL_WINDOW_NO_ACTIVATE;
+		#if gfx_metal
+		if( hxd.GraphicsDriverConfig.getCurrentOrDefault() == Metal ) {
+			sdlFlags |= WindowFlags.SDL_WINDOW_METAL;
+			sdlFlags |= WindowFlags.SDL_WINDOW_HIGH_PIXEL_DENSITY;
+		} else
+		#end
 		#if gfx_vulkan
 		if( hxd.GraphicsDriverConfig.usesVulkan() )
 			sdlFlags |= WindowFlags.SDL_WINDOW_VULKAN;

@@ -59,6 +59,11 @@ class Driver {
 	public function begin( frame : Int ) {
 	}
 
+	/** Begin a batch that writes only to render textures. */
+	public function beginOffscreen( frame : Int ) {
+		begin(frame);
+	}
+
 	public inline function log( str : String ) {
 		#if debug
 		if( logEnable ) logImpl(str);

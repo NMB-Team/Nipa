@@ -1,0 +1,10 @@
+-cp tests
+-lib nipa
+-lib bael
+-D hl-ver=1.15.0
+-D gfx_metal
+-D gfx_opengl
+-D default_gfx_metal
+-D windowSize=320x240
+-main MetalSmoke
+-hl tests/metal-smoke.hl
