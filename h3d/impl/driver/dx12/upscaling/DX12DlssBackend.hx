@@ -61,6 +61,7 @@ class DX12DlssBackend extends UpscalingBackend {
 	var slReady : Bool;
 	var dlssSupportResult = -1;
 	var dlssReady : Bool;
+	var framegenCapable : Bool;
 	var framegenReady : Bool;
 	var pclReady : Bool;
 	var reflexReady : Bool;
@@ -85,6 +86,7 @@ class DX12DlssBackend extends UpscalingBackend {
 	override function beforeCreateDevice() {
 		slReady = false;
 		dlssReady = false;
+		framegenCapable = false;
 		framegenReady = false;
 		pclReady = false;
 		reflexReady = false;
@@ -130,6 +132,7 @@ class DX12DlssBackend extends UpscalingBackend {
 		if( wanted.has(FrameGen) && !dlssgOk )
 			BaelDlss.setFeatureLoaded(DLSSFeature.FRAMEGEN, false);
 		dlssReady = dlssOk;
+		framegenCapable = dlssgOk;
 		framegenReady = dlssgOk;
 		if( reflexOk ) {
 			pclReady = BaelDlss.isFeatureSupported(device, DLSSFeature.PCL) == 0 && BaelDlss.pclInitStats() == 0;
@@ -149,6 +152,19 @@ class DX12DlssBackend extends UpscalingBackend {
 		}
 		if( unused.has(LowLatency) )
 			reflexReady = false;
+	}
+
+	override function activateFrameGen( active : Bool ) {
+		if( !slReady || !framegenCapable || active == framegenReady )
+			return;
+		if( !active && dlssgMode != Off )
+			setDlssgMode(Off, 1, true);
+		var res = BaelDlss.setFeatureLoaded(DLSSFeature.FRAMEGEN, active);
+		if( Upscaling.DEBUG || res != 0 )
+			trace('DLSS-G ${active ? "load" : "unload"} ($res)');
+		framegenReady = active && res == 0;
+		if( active && res != 0 )
+			supported.unset(FrameGen);
 	}
 
 	override function afterCreateQueue() {
@@ -211,6 +227,7 @@ class DX12DlssBackend extends UpscalingBackend {
 		BaelDlss.shutdown();
 		slReady = false;
 		dlssReady = false;
+		framegenCapable = false;
 		framegenReady = false;
 		pclReady = false;
 		reflexReady = false;
@@ -221,6 +238,7 @@ class DX12DlssBackend extends UpscalingBackend {
 	override function isAvailable( f : UpscalingFeature ) : Bool {
 		return switch( f ) {
 			case LowLatency: reflexReady && reflexState != null && reflexState.lowLatencyAvailable != 0;
+			case FrameGen: framegenReady;
 			default: supported.has(f);
 		}
 	}

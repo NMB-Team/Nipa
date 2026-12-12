@@ -90,7 +90,7 @@ class MemoryManager {
 		Might be called several times if we need to allocate a lot of memory
 	**/
 	public dynamic function garbage() {
-		if( !cleanTextures(false) ) cleanTextures(true);
+		if( !hxd.impl.Allocator.get().garbage() && !cleanTextures(false) ) cleanTextures(true);
 	}
 
 	public function getTriIndexes( vertices : Int ) {
@@ -287,7 +287,9 @@ class MemoryManager {
 		if( memoryPressure && hxd.MintaTrace.enabled() )
 			hxd.MintaTrace.instant("nipa.memory", "GPU Memory Pressure");
 
-		var cleaned = cleanTextures(false);
+		var cleaned = memoryPressure && hxd.impl.Allocator.get().garbage(autoDisposeKeepTime);
+
+		cleaned = cleanTextures(false) || cleaned;
 		nextAutoDispose = hxd.Timer.frameCount + (memoryPressure && cleaned ? 1 : 60);
 	}
 

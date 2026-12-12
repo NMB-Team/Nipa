@@ -104,7 +104,8 @@ class CacheFile2Loader {
 		running = count;
 		psoMutex = new sys.thread.Mutex();
 		psoThreads = count == 0 ? 0 : CacheFile2.PSO_THREADS;
-		psoRunning = psoThreads;
+		// link threads join the pipelines threads once linking is done
+		psoRunning = psoThreads == 0 ? 0 : psoThreads + count;
 		for( i in 0...count ) {
 			var t = sys.thread.Thread.create(workerLoop);
 			#if (haxe_ver >= 5)
@@ -172,7 +173,13 @@ class CacheFile2Loader {
 	}
 
 	#if nipa_mt_hxsl_cache
-	private function workerLoop() {
+	function workerLoop() {
+		linkLoop();
+		if( psoThreads > 0 )
+			psoLoop();
+	}
+
+	function linkLoop() {
 		var phase = 0;
 		while( phase < 2 ) {
 			workMutex.acquire();
@@ -419,11 +426,15 @@ class CacheFile2 extends Cache {
 		#end
 	}
 
+	var saveTimer : haxe.Timer;
+
 	function set_isDirty( b : Bool ) {
 		if( isLoading )
 			return isDirty;
-		if( allowSave && !isDirty && b ) {
-			haxe.Timer.delay(saveIfModified, 1000);
+		if( allowSave && b ) {
+			if( saveTimer != null )
+				saveTimer.stop();
+			saveTimer = haxe.Timer.delay(() -> { saveTimer = null; saveIfModified(); }, 1000);
 		}
 		return isDirty = b;
 	}
@@ -486,6 +497,10 @@ class CacheFile2 extends Cache {
 	function load() {
 		isLoading = true;
 
+		var shaderCache = @:privateAccess h3d.impl.driver.Driver.SHADER_CACHE;
+		if( shaderCache != null )
+			@:privateAccess shaderCache.suspendSave = true;
+
 		var tLoadStart = haxe.Timer.stamp();
 		var loader = new CacheFile2Loader(this);
 
@@ -506,6 +521,11 @@ class CacheFile2 extends Cache {
 			isLoading = false;
 			if( compiledWhileLoading )
 				isDirty = true;
+			if( shaderCache != null ) {
+				@:privateAccess shaderCache.suspendSave = false;
+				if( shaderCache.allowSave )
+					shaderCache.save();
+			}
 		});
 	}
 
@@ -811,20 +831,25 @@ class CacheFile2 extends Cache {
 			return constBits;
 		}
 		function writeRtArr( rtArr : Array<RuntimeShader> ) {
+			var b = new StringBuf();
 			for( rt in rtArr ) {
 				if( rt.spec.instances.length == 0 )
 					continue;
-				out.writeString(rt.spec.signature + ";");
+				b.add(rt.spec.signature);
+				b.addChar(";".code);
 				for( inst in rt.spec.instances ) {
-					var name = @:privateAccess inst.shader.data.name;
-					var priority = inst.index;
-					var constBits = inst.bits;
-					out.writeString('${name},${priority},${constBits}:');
-					collectRemapConstBits(inst.shader, constBits);
+					b.add(@:privateAccess inst.shader.data.name);
+					b.addChar(",".code);
+					b.add(inst.index);
+					b.addChar(",".code);
+					b.add(inst.bits);
+					b.addChar(":".code);
+					collectRemapConstBits(inst.shader, inst.bits);
 				}
-				out.writeString("\n");
+				b.addChar("\n".code);
 			}
-			out.writeString("\n");
+			b.addChar("\n".code);
+			out.writeString(b.toString());
 		}
 		// Batch should be after Default for reconstruction
 		writeRtArr(runtimesDefault);

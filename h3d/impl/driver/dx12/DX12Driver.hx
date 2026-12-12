@@ -129,6 +129,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	var frames : Array<DX12Frame>;
 	var frame : DX12Frame;
 	var textureAlloc : ResourceAllocator;
+	var targetAlloc : ResourceAllocator;
 	var bufferAlloc : ResourceAllocator;
 	#if (gfx_d3d12ma && !console)
 	var gpuAllocator : AllocatorHandle;
@@ -239,6 +240,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 	public static var BUFFER_HEAP_SIZE = 64 * 1024 * 1024;
 	public static var BUFFER_HEAP_MAX_ALLOC = 16 * 1024 * 1024;
+	public static var TARGET_HEAP_SIZE = 4 * 1024 * 1024;
+	public static var TARGET_HEAP_MAX_ALLOC = 128 * 128 * 4;
 	public static var TEXTURE_HEAP_SIZE = 16 * 1024 * 1024;
 	public static var DEFAULT_DEPTH_FORMAT : h3d.mat.Data.TextureFormat = Depth24Stencil8;
 	public static var DEFAULT_DEPTH_VALUE = 1.0;
@@ -370,6 +373,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		driver = Driver.create(window, flags, DEVICE_NAME);
 		if( DEBUG ) suppressDebugMessages();
 		frames = [];
+		targetAlloc = TARGET_HEAP_SIZE > 0 ? new ResourceAllocator(TARGET_HEAP_SIZE, false, true) : null;
 		textureAlloc = TEXTURE_HEAP_SIZE > 0 ? new ResourceAllocator(TEXTURE_HEAP_SIZE) : null;
 		bufferAlloc = BUFFER_HEAP_SIZE > 0 ? new ResourceAllocator(BUFFER_HEAP_SIZE, true) : null;
 
@@ -729,13 +733,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		upscaling.releaseResizeResources();
 
-		for( f in frames ) {
-			if( f.backBuffer.res != null ) {
-				if ( f.backBuffer.targetState != f.backBuffer.state )
-					cancelTransition(f.backBuffer);
-				f.backBuffer.res.release();
-			}
-		}
+		releaseBackBuffers();
 
 		final depthTexture:TextureData = defaultDepth.t;
 		if ( depthTexture.res != null ) {
@@ -751,14 +749,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		Driver.resize(directQueue, width, height, BUFFER_COUNT, R8G8B8A8_UNORM);
 
-		renderTargetViews.clear();
-		depthStenciViews.clear();
-
-		for( i => f in frames ) {
-			f.backBuffer.res = Driver.getBackBuffer(i);
-			f.backBuffer.res.setName("Backbuffer#"+i);
-			f.backBuffer.state = f.backBuffer.targetState = PRESENT;
-		}
+		acquireBackBuffers();
 
 		var desc = new ResourceDesc();
 		var flags = new haxe.EnumFlags();
@@ -789,6 +780,46 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		beginFrame();
 
 		upscaling.afterResize();
+	}
+
+	function releaseBackBuffers() {
+		for( f in frames ) {
+			if( f.backBuffer.res != null ) {
+				if ( f.backBuffer.targetState != f.backBuffer.state )
+					cancelTransition(f.backBuffer);
+				f.backBuffer.res.release();
+				f.backBuffer.res = null;
+			}
+		}
+	}
+
+	function acquireBackBuffers() {
+		renderTargetViews.clear();
+		depthStenciViews.clear();
+		for( i => f in frames ) {
+			f.backBuffer.res = Driver.getBackBuffer(i);
+			f.backBuffer.res.setName("Backbuffer#"+i);
+			f.backBuffer.state = f.backBuffer.targetState = PRESENT;
+		}
+	}
+
+	function recreateSwapChain() {
+		waitCopy();
+		waitGpu();
+		upscaling.beforeSwapChainRecreate();
+		releaseBackBuffers();
+		upscaling.releaseSwapChain();
+		if( swapChain != null ) {
+			Driver.setSwapChain(null);
+			swapChain = null;
+		}
+		Driver.releaseSwapChain();
+		upscaling.switchSwapChainProviders();
+		upscaling.createSwapChain();
+		upscaling.afterCreateSwapChain();
+		Driver.resize(directQueue, currentWidth, currentHeight, BUFFER_COUNT, R8G8B8A8_UNORM);
+		acquireBackBuffers();
+		upscaling.afterSwapChainRecreate();
 	}
 
 	override function begin(frame:Int) {
@@ -854,6 +885,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		}
 		copyPending = [];
 
+		targetAlloc?.dispose();
+		targetAlloc = null;
 		textureAlloc?.dispose();
 		textureAlloc = null;
 		bufferAlloc?.dispose();
@@ -2507,12 +2540,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.flags.set(ALLOW_UNORDERED_ACCESS);
 
 		td.state = td.targetState = isRT ? RENDER_TARGET : COMMON;
-		var placedSize = textureAlloc == null || isRT || t.flags.has(Writable) ? -1 : textureAlloc.getAllocSize(t, desc);
+		var allocator = isRT ? targetAlloc : textureAlloc;
+		var placedSize = allocator == null || t.flags.has(Writable) ? -1 : isRT ? allocator.getTargetAllocSize(t, desc, TARGET_HEAP_MAX_ALLOC) : allocator.getAllocSize(t, desc);
 		#if (gfx_d3d12ma && !console)
 		td.res = allocManagedTexture(td, desc, td.state, clear);
 		#else
 		if( placedSize > 0 )
-			td.res = textureAlloc.allocResource(td, desc, placedSize, td.state);
+			td.res = allocator.allocResource(td, desc, placedSize, td.state, clear);
 		else
 			td.res = Driver.createCommittedResource(tmp.heap, flags, desc, td.state, clear);
 		#end
@@ -2607,7 +2641,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		#end
 		if( fence.getValue() >= texture.lastUseFence ) {
 			texture.res.release();
-			textureAlloc?.freeResource(texture);
+			texture.memoryAllocator?.freeResource(texture);
 		} else {
 			disposeResource(texture);
 		}
@@ -3157,11 +3191,11 @@ class DX12Driver extends h3d.impl.driver.Driver {
 							desc.mipSlice = getViewMip(t);
 							desc.planeSlice = 0;
 							if(t.flags.has(Is3D)){
-								desc.wSlice = t.get_layerCount();
+								desc.wSlice = t.layerCount;
 							}
 							if( arr ) {
 								desc.firstArraySlice = 0;
-								desc.arraySize = 1;
+								desc.arraySize = t.layerCount;
 							}
 							final texture:TextureData = t.t;
 							Driver.createUnorderedAccessView(texture.res, null, desc, table.srv.offset(uavIndex * frame.srvHeap.stride));
@@ -3328,7 +3362,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			final vbuf:BufferData = h.buffer.vbuf;
 			if ( h.handle == -1 )
 				throw "Handle is invalid";
-			transition(vbuf, PIXEL_SHADER_RESOURCE);
+			transition(vbuf, ALL_SHADER_RESOURCE);
 		}
 	}
 
@@ -3816,6 +3850,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		upscaling.beforeQueuePresent();
 		directQueue.present(hxd.Window.getInstance().presentMode == hxd.PresentMode.Immediate ? 0 : 1);
 		upscaling.afterQueuePresent();
+		if( upscaling.isSwapChainRecreatePending() )
+			recreateSwapChain();
 		beginFrame();
 
 		if( hasDeviceError ) {

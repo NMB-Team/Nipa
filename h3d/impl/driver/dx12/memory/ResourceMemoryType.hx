@@ -17,8 +17,8 @@ class ResourceMemoryType extends MemoryType {
 	var desc : HeapDesc;
 	var resourceName : String;
 
-	public function new(buffers = false) {
-		resourceName = buffers ? "BufferHeapPage" : "TextureHeapPage";
+	public function new(buffers = false, targets = false) {
+		resourceName = buffers ? "BufferHeapPage" : targets ? "TargetHeapPage" : "TextureHeapPage";
 		desc = new HeapDesc();
 		desc.properties.type = DEFAULT;
 		desc.alignment = 65536;
@@ -26,7 +26,10 @@ class ResourceMemoryType extends MemoryType {
 			desc.flags.set(DENY_NON_RT_DS_TEXTURES);
 		else
 			desc.flags.set(DENY_BUFFERS);
-		desc.flags.set(DENY_RT_DS_TEXTURES);
+		if( targets )
+			desc.flags.set(DENY_NON_RT_DS_TEXTURES);
+		else
+			desc.flags.set(DENY_RT_DS_TEXTURES);
 		desc.flags.set(CREATE_NOT_ZEROED);
 	}
 
