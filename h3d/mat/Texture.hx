@@ -115,8 +115,15 @@ class Texture {
 			return customMipLevels;
 		/* atm we don't allow textures with mipmaps < max levels */
 		var lv = 1;
-		var w = width, h = height;
-		while( (w >> lv) >= 1 || (h >> lv) >= 1 ) lv++;
+		var size = hxd.Math.imax(width, height);
+		#if (hl && bael && gfx_dx12 && !macro && !noEngine)
+		if( flags.has(Is3D) ) {
+			var driver = #if render_graph h3d.impl.RenderGraphDriver.unwrap(mem.driver) #else mem.driver #end;
+			if( Std.isOfType(driver, h3d.impl.driver.dx12.DX12Driver) )
+				size = hxd.Math.imax(size, layerCount);
+		}
+		#end
+		while( (size >> lv) >= 1 ) lv++;
 		return lv;
 	}
 
@@ -394,17 +401,12 @@ class Texture {
 			throw "Invalid upload size : " + width + "x" + height + " should be " + mw + "x" + mh;
 	}
 
-	function checkMipMapGen(mipLevel,layer) {
-		if( mipLevel == 0 && flags.has(MipMapped) && !flags.has(ManualMipMapGen) && layer == layerCount - 1 )
-			mem.driver.generateMipMaps(this);
-	}
-
 	public function uploadBitmap( bmp : hxd.BitmapData, mipLevel = 0, layer = 0 ) {
 		alloc();
 		checkSize(bmp.width, bmp.height, mipLevel);
 		mem.driver.uploadTextureBitmap(this, bmp, mipLevel, layer);
 		flags.set(WasCleared);
-		checkMipMapGen(mipLevel, layer);
+		mem.driver.checkMipMapGen(this, mipLevel, layer);
 	}
 
 	public function uploadPixels( pixels : hxd.Pixels, mipLevel = 0, layer = 0 ) {
@@ -412,7 +414,7 @@ class Texture {
 		checkSize(pixels.width, pixels.height, mipLevel);
 		mem.driver.uploadTexturePixels(this, pixels, mipLevel, layer);
 		flags.set(WasCleared);
-		checkMipMapGen(mipLevel, layer);
+		mem.driver.checkMipMapGen(this, mipLevel, layer);
 	}
 
 	public function dispose() {

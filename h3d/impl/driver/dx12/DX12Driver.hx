@@ -101,6 +101,8 @@ import h3d.impl.driver.dx12.resource.BufferData;
 import h3d.impl.driver.dx12.resource.ResourceData;
 import h3d.impl.driver.dx12.resource.TextureData;
 import h3d.impl.driver.dx12.shader.CompiledShader;
+import h3d.impl.driver.dx12.shader.MipmapPipeline;
+import bael.d3d12.resource.FormatSupport;
 import h3d.impl.driver.dx12.shader.ShaderRegisters;
 import h3d.impl.driver.dx12.shader.ShaderRegisters.TextureTable;
 import h3d.impl.driver.dx12.TempObjects;
@@ -191,6 +193,17 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	var lastVertexGlobalBind : Int = -1;
 	var lastFragmentGlobalBind : Int = -1;
 	var lastGlobalsShader : CompiledShader;
+	var graphicsRoots = new RootBindings(false);
+	var computeRoots = new RootBindings(true);
+	var boundColorViews : hl.BytesAccess<Address> = new hl.Bytes(8 * 8);
+	var boundDepthView : hl.BytesAccess<Address> = new hl.Bytes(8);
+	var boundDepth = false;
+	var boundColorCount = 0;
+	var mipDescriptorHeaps = new hl.NativeArray<bael.d3d12.descriptor.DescriptorHeap>(1);
+	var mipCompute : Array<MipmapPipeline> = [];
+	var mipGraphics : Array<MipmapPipeline> = [];
+	var mipGraphicsStates : Map<Int, PipelineState> = [];
+	var mipCapabilities : Map<Int, Null<FormatSupport>> = [];
 	var needUAVBarrier : Bool = false;
 	var useDepthClamp : Bool = false;
 	var useSM6_6 = false;
@@ -368,6 +381,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		psoConfigCache?.load();
 
 		var flags = DEBUG ? DriverFlags.DebugLayer : DriverFlags.None;
+		#if dx12_gpu_validation
+		flags = flags | DriverFlags.GpuBasedValidation;
+		#end
 		if( DRED )
 			flags = flags | DriverFlags.Dred;
 		driver = Driver.create(window, flags, DEVICE_NAME);
@@ -408,6 +424,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			f.copyAllocator = new CommandAllocator(COPY);
 			f.copyCommandList = new CommandList(COPY, f.copyAllocator, null);
 			f.copyCommandList.close();
+			f.mipHeapCache = new ScratchHeapArray(CBV_SRV_UAV, 256);
 			f.srvHeapCache = new ScratchHeapArray(CBV_SRV_UAV, INITIAL_SRV_COUNT + INITIAL_BINDLESS_SRV_COUNT);
 			f.samplerHeapCache = new ScratchHeapArray(SAMPLER, INITIAL_SAMPLER_COUNT + INITIAL_BINDLESS_SAMPLER_COUNT);
 			f.dynamicBufferAlloc = new BlockAllocator(new BufferMemoryType(UPLOAD, GENERIC_READ, false, "DynamicBuffer#"+i), policy);
@@ -540,6 +557,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		frame.allocator.reset();
 		frame.commandList.reset(frame.allocator, null);
+		graphicsRoots.reset();
+		computeRoots.reset();
 		frame.dynamicBufferAlloc.reset(frame.dynamicBufferAlloc.getTotalSize() >= COPY_STREAM_SIZE);
 
 		frame.copyAllocator.reset();
@@ -597,6 +616,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		Driver.createRenderTargetView(frame.backBuffer.res, null, frame.backBufferView);
 		setRenderTarget(null);
 
+		frame.mipHeap = null;
+		frame.mipHeapCache.reset();
 		frame.srvHeapCache.reset();
 		frame.samplerHeapCache.reset();
 		flushHeaps();
@@ -632,7 +653,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 				frame.commandList.clearRenderTargetView(tmp.renderTargets[i], clear);
 			}
 			if ( needRebind )
-				frame.commandList.omSetRenderTargets(count, tmp.renderTargets, true, depthEnabled ? getDepthViewFromTexture(currentRenderTargets[0], currentDepthBinding == ReadOnly) : null);
+				bindTargets(count, depthEnabled ? getDepthViewFromTexture(currentRenderTargets[0], currentDepthBinding == ReadOnly) : null);
 			// clear backbuffer
 			if( count == 0 )
 				frame.commandList.clearRenderTargetView(frame.backBufferView, clear);
@@ -873,6 +894,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			for( f in frames ) {
 				while( f.toRelease.length > 0 )
 					f.toRelease.pop().release();
+				f.mipHeapCache.dispose();
 				f.dynamicBufferAlloc?.dispose();
 			}
 			frames = [];
@@ -884,6 +906,15 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			copyRingPtr = null;
 		}
 		copyPending = [];
+
+		for( state in mipGraphicsStates )
+			(cast state : Dx12Resource).release();
+		for( pipeline in mipGraphics ) pipeline?.release();
+		for( pipeline in mipCompute ) pipeline?.release();
+		mipGraphicsStates.clear();
+		mipCapabilities.clear();
+		mipGraphics = [];
+		mipCompute = [];
 
 		targetAlloc?.dispose();
 		targetAlloc = null;
@@ -1153,12 +1184,21 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		frame.commandList.rsSetViewports(1, tmp.viewport);
 	}
 
+	function bindTargets(count : Int, depth : hl.BytesAccess<Address>) {
+		frame.commandList.omSetRenderTargets(count, tmp.renderTargets, true, depth);
+		boundColorCount = count;
+		for( i in 0...count ) boundColorViews[i] = tmp.renderTargets[i];
+		boundDepth = depth != null;
+		if( boundDepth ) boundDepthView[0] = depth[0];
+	}
+
 	override function setRenderTarget(tex:Null<h3d.mat.Texture>, layer:Int = 0, mipLevel:Int = 0, depthBinding : h3d.Engine.DepthBinding = ReadWrite) {
 
 		if( tex != null ) {
 			if( tex.t == null ) tex.alloc();
 			tex.lastFrame = frameCount;
 			final texture:TextureData = tex.t;
+			if( tex.flags.has(Is3D) ) initializeVolumeTarget(tex, texture, mipLevel - tex.residentMip);
 			transitionTextureRange(texture, RENDER_TARGET, mipLevel - tex.residentMip, 1,
 				tex.flags.has(Is3D) ? 0 : layer, 1, 0, 1);
 		}
@@ -1215,7 +1255,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			flushTransitions();
 			frame.commandList.clearRenderTargetView(tmp.renderTargets[0], clear);
 		}
-		frame.commandList.omSetRenderTargets(1, tmp.renderTargets, true, depthEnabled ? getDepthViewFromTexture(tex, depthBinding == ReadOnly ) : null);
+		bindTargets(1, depthEnabled ? getDepthViewFromTexture(tex, depthBinding == ReadOnly) : null);
 
 		while( currentRenderTargets.length > 0 ) currentRenderTargets.pop();
 		if( tex != null ) currentRenderTargets.push(tex);
@@ -1276,6 +1316,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			Driver.createRenderTargetView(texture.res, null, view);
 			tmp.renderTargets[i] = view;
 			currentRenderTargets[i] = t;
+			if( t.flags.has(Is3D) ) initializeVolumeTarget(t, texture, 0);
 			transitionTextureRange(texture, RENDER_TARGET, 0, 1, 0, texture.arraySize, 0, 1);
 			if ( !t.flags.has(WasCleared) ) {
 				t.flags.set(WasCleared);
@@ -1288,7 +1329,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 				frame.commandList.clearRenderTargetView(tmp.renderTargets[i], clear);
 			}
 		}
-		frame.commandList.omSetRenderTargets(textures.length, tmp.renderTargets, true, depthEnabled ? getDepthViewFromTexture(t0, depthBinding == ReadOnly) : null);
+		bindTargets(textures.length, depthEnabled ? getDepthViewFromTexture(t0, depthBinding == ReadOnly) : null);
 		initViewport(t0.width, t0.height);
 
 		var depthBuffer = t0 == null ? defaultDepth : t0.depthBuffer;
@@ -1303,7 +1344,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		currentTargetLayer = layer;
 		currentDepthBinding = DepthOnly;
 		depthEnabled = true;
-		frame.commandList.omSetRenderTargets(0, null, true, view);
+		bindTargets(0, view);
 		markUsed(depthBuffer);
 		while( currentRenderTargets.length > 0 ) currentRenderTargets.pop();
 
@@ -1399,8 +1440,15 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		final texture:TextureData = tex.t;
 		src.res = texture.res;
 		src.type = SUBRESOURCE_INDEX;
-		if( mipLevel < tex.residentMip ) throw "Mip level " + mipLevel + " is not resident in " + tex;
-		src.subResourceIndex = (mipLevel - tex.residentMip) + layer * (tex.mipLevels - tex.residentMip);
+		if( mipLevel < tex.residentMip || mipLevel >= tex.mipLevels )
+			throw 'Mip level ${mipLevel} is not resident in ${tex}';
+
+		var volume = tex.flags.has(Is3D);
+		var layers = volume ? hxd.Math.imax(1, tex.layerCount >> mipLevel) : texture.arraySize;
+		if( layer < 0 || layer >= layers ) throw 'Invalid DX12 readback layer ${layer} for mip ${mipLevel} of ${tex}';
+
+		var subresourceLayer = volume ? 0 : layer;
+		src.subResourceIndex = texture.subresource(mipLevel - tex.residentMip, subresourceLayer, 0);
 		var srcDesc = makeTextureDesc(tex);
 
 		var dst = tmp.dstTextureLocation;
@@ -1415,9 +1463,10 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		box.right = x + pixels.width;
 		box.top = y;
 		box.bottom = y + pixels.height;
-		box.back = 1;
+		box.front = volume ? layer : 0;
+		box.back = box.front + 1;
 
-		transitionTextureRange(texture, COPY_SOURCE, mipLevel - tex.residentMip, 1, layer, 1, 0, 1);
+		transitionTextureRange(texture, COPY_SOURCE, mipLevel - tex.residentMip, 1, subresourceLayer, 1, 0, 1);
 		flushTransitions();
 		dst.res = tmpBuf;
 		frame.commandList.copyTextureRegion(dst, 0, 0, 0, src, box);
@@ -2539,9 +2588,19 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		if( t.flags.has(Writable) )
 			desc.flags.set(ALLOW_UNORDERED_ACCESS);
 
+		if( td.mipCount > 1 ) {
+			td.mipWriteFlag = getMipWriteFlag(t, td.format);
+			if( td.mipWriteFlag != null ) desc.flags.set(td.mipWriteFlag);
+			if( td.mipWriteFlag == ALLOW_RENDER_TARGET && !isRT ) {
+				clear = tmp.clearValue;
+				clear.format = desc.format;
+				clear.color.r = clear.color.g = clear.color.b = clear.color.a = 0;
+			}
+		}
+
 		td.state = td.targetState = isRT ? RENDER_TARGET : COMMON;
 		var allocator = isRT ? targetAlloc : textureAlloc;
-		var placedSize = allocator == null || t.flags.has(Writable) ? -1 : isRT ? allocator.getTargetAllocSize(t, desc, TARGET_HEAP_MAX_ALLOC) : allocator.getAllocSize(t, desc);
+		var placedSize = allocator == null || desc.flags.has(ALLOW_UNORDERED_ACCESS) || (!isRT && desc.flags.has(ALLOW_RENDER_TARGET)) ? -1 : isRT ? allocator.getTargetAllocSize(t, desc, TARGET_HEAP_MAX_ALLOC) : allocator.getAllocSize(t, desc);
 		#if (gfx_d3d12ma && !console)
 		td.res = allocManagedTexture(td, desc, td.state, clear);
 		#else
@@ -2672,11 +2731,16 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		final texture:TextureData = t.t;
 		var is3d = t.flags.has(Is3D);
+		var layerCount = is3d ? hxd.Math.imax(1, t.layerCount >> mipLevel) : texture.arraySize;
+		if( side < 0 || side >= layerCount ) throw 'Invalid DX12 texture upload layer ${side} for mip ${mipLevel} of ${t}';
 		var mip = mipLevel - t.residentMip;
+		if( is3d && (t.flags.has(Target) || texture.mipWriteFlag == ALLOW_RENDER_TARGET) )
+			initializeVolumeTarget(t, texture, mip);
+
 		var subRes = is3d ? mip : mip + side * (t.mipLevels - t.residentMip);
 		var requiredSize : Int64 = texture.res.getRequiredIntermediateSize(subRes, 1);
 		if( is3d )
-			requiredSize /= t.layerCount;
+			requiredSize /= layerCount;
 		if( requiredSize <= 0 || requiredSize > 0x7FFFFFFF )
 			throw "D3D12 texture upload exceeds the supported staging range";
 		var tmpSize = requiredSize.low;
@@ -2741,6 +2805,305 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		markUsed(t);
 	}
 
+	function initializeVolumeTarget(t : h3d.mat.Texture, texture : TextureData, mip : Int) {
+		var initialized = texture.initializedMipTargets;
+		if( initialized == null )
+			texture.initializedMipTargets = initialized = [0];
+		var bit = 1 << mip;
+		if( (initialized[0] & bit) != 0 ) return;
+
+		// a single Z-slice copy cannot initialize RTV metadata for the volume subresource
+		var rtv : RenderTargetViewDesc = @:privateAccess new RenderTargetViewDesc();
+		rtv.viewDimension = TEXTURE3D;
+		rtv.format = texture.format;
+		rtv.mipSlice = mip;
+		rtv.arraySize = hxd.Math.imax(1, t.layerCount >> (mip + t.residentMip));
+		var handle = renderTargetViews.alloc(1);
+		Driver.createRenderTargetView(texture.res, rtv, handle);
+
+		transitionTextureRange(texture, RENDER_TARGET, mip, 1, 0, 1, 0, 1);
+		flushTransitions();
+		var clear = new bael.d3d12.Types.ClearColor();
+		if( texture.color != null ) {
+			clear.r = texture.color.r;
+			clear.g = texture.color.g;
+			clear.b = texture.color.b;
+			clear.a = texture.color.a;
+		}
+		frame.commandList.clearRenderTargetView(handle, clear);
+		initialized[0] |= bit;
+	}
+
+	function getMipWriteFlag(t : h3d.mat.Texture, format : DxgiFormat) : Null<ResourceFlag> {
+		var manual = t.flags.has(ManualMipMapGen);
+		var target = t.flags.has(Target);
+		var writable = t.flags.has(Writable);
+		if( (manual && !target && !writable) || t.isDepth() || t.format.match(S3TC(_)) )
+			return null;
+
+		var key : Int = cast format;
+		if( !mipCapabilities.exists(key) )
+			mipCapabilities.set(key, FormatSupport.query(format));
+		var support = mipCapabilities.get(key);
+		if( support == null || !support.supportsShaderLoad() || !support.supportsMipmaps()
+			|| (t.flags.has(Is3D) ? !support.supportsTexture3D() : !support.supportsTexture2D()) )
+			return null;
+
+		// keep render targets on the RTV path so placed-resource metadata is initialized
+		if( target ) return support.supportsRenderTarget() ? ALLOW_RENDER_TARGET : null;
+		if( (!manual || writable) && !t.isSRGB() && support.supportsTypedUavStore() )
+			return ALLOW_UNORDERED_ACCESS;
+		if( !manual && support.supportsRenderTarget() )
+			return ALLOW_RENDER_TARGET;
+		return null;
+	}
+
+	override function checkMipMapGen(t : h3d.mat.Texture, mip : Int, layer : Int) {
+		final texture : TextureData = t.t;
+		if( texture.mipCount <= 1 ) return;
+
+		var uploaded = texture.uploadedMips;
+		if( uploaded == null ) {
+			uploaded = [for( i in 0...t.layerCount ) 0];
+			texture.uploadedMips = uploaded;
+		}
+		uploaded[layer] |= 1 << mip;
+
+		if( mip != t.residentMip || t.flags.has(ManualMipMapGen) ) return;
+		if( t.flags.has(Is3D) ) {
+			for( mask in uploaded )
+				if( (mask & 1) == 0 ) return;
+			generateMipRange(t, 0, 1, false);
+		} else {
+			generateMipRange(t, layer, 1, false);
+		}
+	}
+
+	override function generateMipMaps(t : h3d.mat.Texture) {
+		final texture : TextureData = t.t;
+		if( texture == null ) throw 'Cannot generate mipmaps for unallocated texture ${t}';
+		if( texture.mipCount <= 1 ) return;
+		if( !t.flags.has(WasCleared) ) throw 'DX12 mipmap generation requires an initialized base for ${t}';
+
+		if( !t.flags.has(Target) && !t.flags.has(Writable) ) {
+			if( texture.uploadedMips == null )
+				throw 'DX12 mipmap generation requires an initialized resident base for ${t}';
+			for( mask in texture.uploadedMips )
+				if( (mask & (1 << t.residentMip)) == 0 )
+					throw 'DX12 mipmap generation requires a resident base upload for every layer of ${t}';
+		}
+
+		generateMipRange(t, 0, texture.arraySize, t.flags.has(ManualMipMapGen));
+	}
+
+	function generateMipRange(t : h3d.mat.Texture, first : Int, layers : Int, overwrite : Bool) {
+		final texture : TextureData = t.t;
+		final volume = t.flags.has(Is3D);
+		final uploaded = texture.uploadedMips;
+		final runs = [];
+		var volumeSourceReady = true;
+		for( mip in 1...texture.mipCount ) {
+			var bit = 1 << (mip + t.residentMip);
+			if( volume ) {
+				var supplied = 0;
+				if( !overwrite && uploaded != null )
+					for( mask in uploaded )
+						if( (mask & bit) != 0 ) supplied++;
+				if( supplied != 0 ) {
+					volumeSourceReady = supplied == hxd.Math.imax(1, t.layerCount >> mip);
+				} else if( volumeSourceReady ) {
+					runs.push({ mip : mip, layer : 0, count : 1 });
+				}
+				continue;
+			}
+
+			var layer = first;
+			while( layer < first + layers ) {
+				if( !overwrite && uploaded != null && (uploaded[layer] & bit) != 0 ) {
+					layer++;
+					continue;
+				}
+				var start = layer++;
+				while( layer < first + layers && (overwrite || uploaded == null || (uploaded[layer] & bit) == 0) )
+					layer++;
+				runs.push({ mip : mip, layer : start, count : layer - start });
+			}
+		}
+		if( runs.length == 0 ) return;
+		if( texture.mipWriteFlag == null ) {
+			if( t.flags.has(ManualMipMapGen) )
+				throw 'DX12 cannot generate mipmaps for ${t} (${t.format}); this allocation has no compatible write view';
+			throw 'DX12 cannot generate mipmaps for ${t} (${t.format}); use an explicit mip chain with ManualMipMapGen';
+		}
+
+		final compute = texture.mipWriteFlag == ALLOW_UNORDERED_ACCESS;
+		final variant = volume ? 1 : 0;
+		final pipelines = compute ? mipCompute : mipGraphics;
+		var mipPipeline = pipelines[variant];
+		if( mipPipeline == null )
+			pipelines[variant] = mipPipeline = new MipmapPipeline(compiler, volume, compute);
+
+		var pipeline = mipPipeline.pipeline;
+		if( !compute ) {
+			var key = ((cast texture.format : Int) << 1) | variant;
+			pipeline = mipGraphicsStates.get(key);
+			if( pipeline == null ) {
+				pipeline = mipPipeline.graphicsPipeline(texture.format);
+				mipGraphicsStates.set(key, pipeline);
+			}
+		}
+
+		// keep application descriptor allocation stable during reentrant texture restoration
+		final descriptorsPerRun = compute ? 2 : 1;
+		final descriptorCount = runs.length * descriptorsPerRun;
+		var heap = frame.mipHeap;
+		if( heap == null || heap.available < descriptorCount ) {
+			frame.mipHeapCache.checkSize(descriptorCount, frame.toRelease);
+			frame.mipHeap = heap = frame.mipHeapCache.next();
+		}
+		var descriptor = heap.alloc(descriptorCount);
+		final cmd = frame.commandList;
+		var restoreUavs : Array<Int> = null;
+		if( t.flags.has(Writable) ) {
+			restoreUavs = [for( i in 0...texture.arraySize ) 0];
+			for( run in runs )
+				for( layer in run.layer...run.layer + run.count )
+					for( mip in run.mip - 1...run.mip + 1 ) {
+						var state = texture.mixedSubresourceStates
+							? texture.subresourceStates[texture.subresource(mip, layer, 0)] : texture.targetState;
+						if( state == UNORDERED_ACCESS ) restoreUavs[layer] |= 1 << mip;
+					}
+		}
+
+		final heaps = mipDescriptorHeaps;
+		heaps[0] = @:privateAccess heap.heap;
+
+		var active = currentRenderTargets.indexOf(t) >= 0;
+		if( active ) cmd.omSetRenderTargets(0, null, false, null);
+		cmd.setDescriptorHeaps(heaps);
+		cmd.setPipelineState(pipeline);
+
+		final arraySrv = volume ? null : new Tex2DArraySRV();
+		final volumeSrv = volume ? new Tex3DSRV() : null;
+		final uav = compute ? new bael.d3d12.descriptor.ResourceViews.UAVTextureViewDesc(volume ? TEXTURE3D : TEXTURE2DARRAY) : null;
+		final rtv : RenderTargetViewDesc = compute ? null : @:privateAccess new RenderTargetViewDesc();
+		final viewport = compute ? null : new bael.d3d12.Types.Viewport();
+		final scissor = compute ? null : new bael.d3d12.Types.Rect();
+		final rtvHandle : hl.BytesAccess<Address> = compute ? null : new hl.Bytes(8);
+		final sliceConstant = compute ? null : new hl.Bytes(4);
+		final clear = compute ? null : new bael.d3d12.Types.ClearColor();
+		var initialized = texture.initializedMipTargets;
+		if( compute ) {
+			uav.format = texture.format;
+			cmd.setComputeRootSignature(mipPipeline.signature);
+		} else {
+			rtv.format = texture.format;
+			rtv.viewDimension = volume ? TEXTURE3D : TEXTURE2DARRAY;
+			rtv.arraySize = 1;
+			viewport.maxDepth = 1;
+			rtvHandle[0] = renderTargetViews.alloc(1);
+			if( initialized == null )
+				texture.initializedMipTargets = initialized = [for( i in 0...texture.arraySize ) 0];
+			if( texture.color != null ) {
+				clear.r = texture.color.r;
+				clear.g = texture.color.g;
+				clear.b = texture.color.b;
+				clear.a = texture.color.a;
+			}
+			cmd.setGraphicsRootSignature(mipPipeline.signature);
+		}
+
+		for( run in runs ) {
+			final mip = run.mip;
+			transitionTextureRange(texture, ALL_SHADER_RESOURCE, mip - 1, 1, run.layer, run.count, 0, 1);
+			transitionTextureRange(texture, compute ? UNORDERED_ACCESS : RENDER_TARGET, mip, 1, run.layer, run.count, 0, 1);
+			// the write-to-SRV transition orders each mip before the next dispatch or draw
+			flushTransitions();
+			if( volume ) {
+				volumeSrv.format = texture.format;
+				volumeSrv.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
+				volumeSrv.mostDetailedMip = mip - 1;
+				volumeSrv.mipLevels = 1;
+				Driver.createShaderResourceView(texture.res, volumeSrv, descriptor);
+			} else {
+				arraySrv.format = texture.format;
+				arraySrv.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
+				arraySrv.mostDetailedMip = mip - 1;
+				arraySrv.mipLevels = 1;
+				arraySrv.firstArraySlice = run.layer;
+				arraySrv.arraySize = run.count;
+				Driver.createShaderResourceView(texture.res, arraySrv, descriptor);
+			}
+
+			final logicalMip = mip + t.residentMip;
+			final width = hxd.Math.imax(1, t.width >> logicalMip);
+			final height = hxd.Math.imax(1, t.height >> logicalMip);
+			final depth = volume ? hxd.Math.imax(1, t.layerCount >> logicalMip) : run.count;
+			if( compute ) {
+				uav.mipSlice = mip;
+				uav.firstArraySlice = run.layer;
+				uav.arraySize = depth;
+				Driver.createUnorderedAccessView(texture.res, null, uav, descriptor.offset(heap.stride));
+				cmd.setComputeRootDescriptorTable(0, heap.toGPU(descriptor));
+				cmd.dispatch((width + 7) >> 3, (height + 7) >> 3, depth);
+			} else {
+				if( volume ) initializeVolumeTarget(t, texture, mip);
+				viewport.width = scissor.right = width;
+				viewport.height = scissor.bottom = height;
+				cmd.rsSetViewports(1, viewport);
+				cmd.rsSetScissorRects(1, scissor);
+				cmd.setGraphicsRootDescriptorTable(0, heap.toGPU(descriptor));
+
+				rtv.mipSlice = mip;
+				for( slice in 0...depth ) {
+					rtv.firstArraySlice = run.layer + slice;
+					Driver.createRenderTargetView(texture.res, rtv, rtvHandle[0]);
+					// new placed RTV subresources need metadata initialization before drawing
+					if( !volume && (initialized[rtv.firstArraySlice] & (1 << mip)) == 0 ) {
+						cmd.clearRenderTargetView(rtvHandle[0], clear);
+						initialized[rtv.firstArraySlice] |= 1 << mip;
+					}
+					cmd.omSetRenderTargets(1, rtvHandle, true, null);
+					sliceConstant.setI32(0, slice);
+					cmd.setGraphicsRoot32BitConstants(1, 1, sliceConstant, 0);
+					cmd.drawInstanced(3, 1, 0, 0);
+				}
+			}
+			transitionTextureRange(texture, ALL_SHADER_RESOURCE, mip, 1, run.layer, run.count, 0, 1);
+			descriptor = descriptor.offset(heap.stride * descriptorsPerRun);
+		}
+
+		if( restoreUavs != null )
+			for( layer => mask in restoreUavs )
+				if( mask != 0 )
+					for( mip in 0...texture.mipCount )
+						if( (mask & (1 << mip)) != 0 )
+							transitionTextureRange(texture, UNORDERED_ACCESS, mip, 1, layer, 1, 0, 1);
+
+		if( active ) {
+			final layered = !volume && !defaultTargetViews;
+			transitionTextureRange(texture, RENDER_TARGET, defaultTargetViews ? 0 : currentColorMip - t.residentMip, 1,
+				layered ? currentTargetLayer : 0, layered ? 1 : texture.arraySize, 0, 1);
+		}
+		if( active || !compute )
+			cmd.omSetRenderTargets(boundColorCount, boundColorViews, true, boundDepth ? boundDepthView : null);
+
+		if( !compute ) {
+			cmd.rsSetViewports(1, tmp.viewport);
+			cmd.rsSetScissorRects(1, tmp.rect);
+		}
+		final appHeaps = tmp.descriptors2;
+		appHeaps[0] = @:privateAccess frame.srvHeap.heap;
+		appHeaps[1] = @:privateAccess frame.samplerHeap.heap;
+		cmd.setDescriptorHeaps(appHeaps);
+		graphicsRoots.restore(cmd);
+		computeRoots.restore(cmd);
+		if( currentPipelineState != null ) cmd.setPipelineState(currentPipelineState);
+
+		markUsed(t);
+	}
+
+
 	override function copyTexture(from:h3d.mat.Texture, to:h3d.mat.Texture):Bool {
 		if( from == to || from.t == null || from.format != to.format || from.width != to.width
 			|| from.height != to.height || from.layerCount != to.layerCount || from.mipLevels != to.mipLevels
@@ -2761,6 +3124,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		transition( toTexture, COPY_DEST);
 		flushTransitions();
 		frame.commandList.copyResource(toTexture.res, fromTexture.res);
+		toTexture.uploadedMips = fromTexture.uploadedMips?.copy();
 		to.flags.set(WasCleared);
 		for( t in currentRenderTargets )
 			if( t == to || t == from ) {
@@ -2804,6 +3168,12 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		// return the replacement to a uniform state after the direct-queue copy
 		transition(td, COMMON);
 		flushTransitions();
+		td.uploadedMips = prev.uploadedMips;
+		if( td.uploadedMips != null ) {
+			var kept = -1 << first;
+			for( i in 0...td.uploadedMips.length ) td.uploadedMips[i] &= kept;
+		}
+
 		// the previous allocation is used by the copy : always release it later
 		disposeResource(prev);
 		disposeTextureViews(prev);
@@ -2872,22 +3242,29 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	}
 
 	inline function getViewMip( t : h3d.mat.Texture ) {
-		return t.startingMip > t.residentMip ? t.startingMip - t.residentMip : 0;
+		final texture : TextureData = t.t;
+		return hxd.Math.iclamp(t.startingMip - t.residentMip, 0, texture.mipCount - 1);
 	}
 
 	function transitionShaderTexture(t : h3d.mat.Texture, writable : Bool) {
 		final texture : TextureData = t.t;
 		final mip = getViewMip(t);
-		if( writable ) {
-			transitionTextureRange(texture, UNORDERED_ACCESS, mip, 1, 0, 1, 0, 1);
-			return;
-		}
+		transitionTextureView(t, texture, mip, t.slice, writable);
+	}
 
-		final depth = t.isDepth();
-		final layer = t.slice > 0 ? t.slice - 1 : 0;
-		final layers = t.slice > 0 ? 1 : texture.arraySize;
-		transitionTextureRange(texture, depth ? DEPTH_READ | ALL_SHADER_RESOURCE : ALL_SHADER_RESOURCE,
-			mip, texture.mipCount - mip, layer, layers, 0, 1);
+	function transitionTextureView(t : h3d.mat.Texture, texture : TextureData, mip : Int, slice : Int, writable : Bool) {
+		final layer = slice > 0 ? slice - 1 : 0;
+		final layers = slice > 0 ? 1 : texture.arraySize;
+		final state = writable ? UNORDERED_ACCESS : t.isDepth() ? DEPTH_READ | ALL_SHADER_RESOURCE : ALL_SHADER_RESOURCE;
+		transitionTextureRange(texture, state, mip, writable ? 1 : texture.mipCount - mip, layer, layers, 0, 1);
+	}
+
+	function transitionTextureHandle(handle : h3d.mat.TextureHandle) {
+		final t = handle.texture;
+		final texture : TextureData = t.t;
+		final mip = hxd.Math.iclamp(handle.startingMip - t.residentMip, 0, texture.mipCount - 1);
+		transitionTextureView(t, texture, mip, handle.slice, false);
+		markUsed(t);
 	}
 
 	function fillTexViewDesc( t : h3d.mat.Texture, srvDesc : Dx12ShaderResourceViewDesc ) {
@@ -2898,7 +3275,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.dimension = TEXTURE2DARRAY;
 			desc.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
 			desc.mostDetailedMip = getViewMip(t);
-			desc.mipLevels = -1;
+			desc.mipLevels = texture.mipCount - desc.mostDetailedMip;
 			desc.firstArraySlice = t.slice - 1;
 			desc.arraySize = 1;
 			desc.planeSlice = 0;
@@ -2909,7 +3286,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.dimension = TEXTURECUBE;
 			desc.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
 			desc.mostDetailedMip = getViewMip(t);
-			desc.mipLevels = -1;
+			desc.mipLevels = texture.mipCount - desc.mostDetailedMip;
 			desc.resourceMinLODClamp = 0;
 		} else if( t.flags.has(IsArray) ) {
 			var desc = unsafeCastTo(srvDesc, Tex2DArraySRV);
@@ -2917,7 +3294,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.dimension = TEXTURE2DARRAY;
 			desc.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
 			desc.mostDetailedMip = getViewMip(t);
-			desc.mipLevels = -1;
+			desc.mipLevels = texture.mipCount - desc.mostDetailedMip;
 			desc.firstArraySlice = 0;
 			desc.arraySize = t.layerCount;
 			desc.planeSlice = 0;
@@ -2928,7 +3305,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.dimension = TEXTURE3D;
 			desc.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
 			desc.mostDetailedMip = getViewMip(t);
-			desc.mipLevels = -1;
+			desc.mipLevels = texture.mipCount - desc.mostDetailedMip;
 			desc.resourceMinLODClamp = 0;
 		} else {
 			var desc = unsafeCastTo(srvDesc, Tex2DSRV);
@@ -2936,7 +3313,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			desc.dimension = TEXTURE2D;
 			desc.shader4ComponentMapping = ShaderComponentMapping.DEFAULT;
 			desc.mostDetailedMip = getViewMip(t);
-			desc.mipLevels = -1;
+			desc.mipLevels = texture.mipCount - desc.mostDetailedMip;
 			desc.planeSlice = 0;
 			desc.resourceMinLODClamp = 0;
 		}
@@ -2945,7 +3322,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	function fillSamplerDesc( t : h3d.mat.Texture, samplerDesc : Dx12SamplerDesc) {
 		var desc = samplerDesc;
 		desc.comparisonFunc = NEVER;
-		desc.maxLod = 1e30;
+		desc.minLod = 0;
+		desc.maxLod = t.mipMap == None ? 0 : 1e30;
 		desc.filter = switch( [t.filter, t.mipMap] ) {
 			case [Nearest, None|Nearest]: MIN_MAG_MIP_POINT;
 			case [Nearest, Linear]: MIN_MAG_POINT_MIP_LINEAR;
@@ -3052,20 +3430,19 @@ class DX12Driver extends h3d.impl.driver.Driver {
 						desc.sizeInBytes = alloc.size;
 						Driver.createConstantBufferView(desc, srv);
 						if( currentShader.isCompute )
-							frame.commandList.setComputeRootDescriptorTable(regs.params & 0xFF, frame.srvHeap.toGPU(srv));
+							computeRoots.table(frame.commandList, regs.params & 0xFF, frame.srvHeap.toGPU(srv));
 						else
-							frame.commandList.setGraphicsRootDescriptorTable(regs.params & 0xFF, frame.srvHeap.toGPU(srv));
+							graphicsRoots.table(frame.commandList, regs.params & 0xFF, frame.srvHeap.toGPU(srv));
 					} else if( currentShader.isCompute )
-						frame.commandList.setComputeRoot32BitConstants(regs.params, dataSize >> 2, data, 0);
+						computeRoots.constants(frame.commandList, regs.params, dataSize >> 2, data);
 					else
-						frame.commandList.setGraphicsRoot32BitConstants(regs.params, dataSize >> 2, data, 0);
+						graphicsRoots.constants(frame.commandList, regs.params, dataSize >> 2, data);
 					regs.paramsGeneration = paramsGeneration;
 				}
 				var state = shader.kind == Fragment ? PIXEL_SHADER_RESOURCE : NON_PIXEL_SHADER_RESOURCE;
 				for ( i in 0...shader.paramsTexHandleCount ) {
 					var handle = buf.texHandles[i];
-					final texture:TextureData = handle.texture.t;
-					transition(texture, state);
+					transitionTextureHandle(handle);
 				}
 				for ( i in 0...shader.paramsBufHandleCount ) {
 					var handle = buf.bufHandles[i];
@@ -3089,20 +3466,19 @@ class DX12Driver extends h3d.impl.driver.Driver {
 					Driver.createConstantBufferView(desc, srv);
 					bind = regs.globals & 0xFF;
 					if( currentShader.isCompute )
-						frame.commandList.setComputeRootDescriptorTable(bind, frame.srvHeap.toGPU(srv));
+						computeRoots.table(frame.commandList, bind, frame.srvHeap.toGPU(srv));
 					else
-						frame.commandList.setGraphicsRootDescriptorTable(bind, frame.srvHeap.toGPU(srv));
+						graphicsRoots.table(frame.commandList, bind, frame.srvHeap.toGPU(srv));
 				} else if( currentShader.isCompute )
-					frame.commandList.setComputeRoot32BitConstants(regs.globals, dataSize >> 2, data, 0);
+					computeRoots.constants(frame.commandList, regs.globals, dataSize >> 2, data);
 				else
-					frame.commandList.setGraphicsRoot32BitConstants(regs.globals, dataSize >> 2, data, 0);
+					graphicsRoots.constants(frame.commandList, regs.globals, dataSize >> 2, data);
 				var state = isFragment ? PIXEL_SHADER_RESOURCE : NON_PIXEL_SHADER_RESOURCE;
 				var startIdx = shader.paramsTexHandleCount;
 				var lastIdx = startIdx + shader.globalsTexHandleCount;
 				for ( i in startIdx...lastIdx ) {
 					var handle = buf.texHandles[i];
-					final texture:TextureData = handle.texture.t;
-					transition(texture, state);
+					transitionTextureHandle(handle);
 				}
 				startIdx = shader.paramsBufHandleCount;
 				lastIdx = startIdx + shader.globalsBufHandleCount;
@@ -3190,12 +3566,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 							}
 							desc.mipSlice = getViewMip(t);
 							desc.planeSlice = 0;
-							if(t.flags.has(Is3D)){
-								desc.wSlice = t.layerCount;
+							if( t.flags.has(Is3D) ) {
+								desc.firstWSlice = 0;
+								desc.wSlice = hxd.Math.imax(1, t.layerCount >> desc.mipSlice);
 							}
 							if( arr ) {
-								desc.firstArraySlice = 0;
-								desc.arraySize = t.layerCount;
+								desc.firstArraySlice = t.slice > 0 ? t.slice - 1 : 0;
+								desc.arraySize = t.slice > 0 ? 1 : t.layerCount;
 							}
 							final texture:TextureData = t.t;
 							Driver.createUnorderedAccessView(texture.res, null, desc, table.srv.offset(uavIndex * frame.srvHeap.stride));
@@ -3233,13 +3610,14 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 				final srv = frame.srvHeap.toGPU(table.srv);
 				if( currentShader.isCompute ) {
-					frame.commandList.setComputeRootDescriptorTable(regs.textures, srv);
+					computeRoots.table(frame.commandList, regs.textures, srv);
 					if( regs.texturesCount > 0 )
-						frame.commandList.setComputeRootDescriptorTable(regs.samplers, frame.samplerHeap.toGPU(table.samplers));
-				} else if( regs.texturesCount > 0 )
-					frame.commandList.setGraphicsRootDescriptorTables(regs.textures, srv, regs.samplers, frame.samplerHeap.toGPU(table.samplers));
-				else
-					frame.commandList.setGraphicsRootDescriptorTable(regs.textures, srv);
+						computeRoots.table(frame.commandList, regs.samplers, frame.samplerHeap.toGPU(table.samplers));
+				} else {
+					graphicsRoots.table(frame.commandList, regs.textures, srv);
+					if( regs.texturesCount > 0 )
+						graphicsRoots.table(frame.commandList, regs.samplers, frame.samplerHeap.toGPU(table.samplers));
+				}
 
 				regs.boundTextureTable = table;
 				regs.textureTableBindingGeneration = paramsGeneration;
@@ -3300,9 +3678,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 					}
 				}
 				if( currentShader.isCompute )
-					frame.commandList.setComputeRootDescriptorTable(regs.buffers, frame.srvHeap.toGPU(srv));
+					computeRoots.table(frame.commandList, regs.buffers, frame.srvHeap.toGPU(srv));
 				else
-					frame.commandList.setGraphicsRootDescriptorTable(regs.buffers, frame.srvHeap.toGPU(srv));
+					graphicsRoots.table(frame.commandList, regs.buffers, frame.srvHeap.toGPU(srv));
 			}
 		}
 	}
@@ -3315,13 +3693,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		paramsGeneration++;
 		pipelineBuilder.setShader(shader);
 		if( sh.isCompute ) {
-			frame.commandList.setComputeRootSignature(currentShader.rootSignature);
+			computeRoots.bind(frame.commandList, currentShader.rootSignature);
 			if ( currentPipelineState != currentShader.computePipeline ) {
 				frame.commandList.setPipelineState(currentShader.computePipeline);
 				currentPipelineState = currentShader.computePipeline;
 			}
 		} else {
-			frame.commandList.setGraphicsRootSignature(currentShader.rootSignature);
+			graphicsRoots.bind(frame.commandList, currentShader.rootSignature);
 		}
 		return true;
 	}
@@ -3749,6 +4127,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		arr[0] = @:privateAccess frame.srvHeap.heap;
 		arr[1] = @:privateAccess frame.samplerHeap.heap;
 		frame.commandList.setDescriptorHeaps(arr);
+		graphicsRoots.clearTables();
+		computeRoots.clearTables();
 
 		if ( !bindlessSrvHeap.isEmpty() )
 			copyDescriptorsSimple( bindlessSrvHeap.size, frame.srvHeap.address.value, bindlessSrvHeap.address.value, CBV_SRV_UAV );
@@ -3765,9 +4145,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		if ( currentShader != null ) {
 			if ( currentShader.shader.hasBindless() ) {
 				if ( currentShader.isCompute )
-					frame.commandList.setComputeRootSignature(currentShader.rootSignature);
+					computeRoots.bind(frame.commandList, currentShader.rootSignature);
 				else
-					frame.commandList.setGraphicsRootSignature(currentShader.rootSignature);
+					graphicsRoots.bind(frame.commandList, currentShader.rootSignature);
 				if ( currentPipelineState != null )
 					frame.commandList.setPipelineState(currentPipelineState);
 			}
@@ -3777,9 +4157,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 					var srv = frame.srvHeap.alloc(1);
 					Driver.createConstantBufferView(desc, srv);
 					if( currentShader.isCompute )
-						frame.commandList.setComputeRootDescriptorTable(bindSlot, frame.srvHeap.toGPU(srv));
+						computeRoots.table(frame.commandList, bindSlot, frame.srvHeap.toGPU(srv));
 					else
-						frame.commandList.setGraphicsRootDescriptorTable(bindSlot, frame.srvHeap.toGPU(srv));
+						graphicsRoots.table(frame.commandList, bindSlot, frame.srvHeap.toGPU(srv));
 				}
 			}
 
@@ -3979,7 +4359,11 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		arr[0] = @:privateAccess frame.srvHeap.heap;
 		arr[1] = @:privateAccess frame.samplerHeap.heap;
 		frame.commandList.setDescriptorHeaps(arr);
+		graphicsRoots.clearTables();
+		computeRoots.clearTables();
 		heapCount++;
+		graphicsRoots.reset();
+		computeRoots.reset();
 		currentShader = null;
 		currentPipelineState = null;
 	}

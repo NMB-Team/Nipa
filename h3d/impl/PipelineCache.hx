@@ -255,6 +255,7 @@ class PipelineBuilder {
 		case RGBA16U:    mk(4, 3);
 		case RG11B10UF:  mk(2, 4);
 		case RGB10A2:    mk(3, 4);
+		case SRGB_ALPHA: mk(4, 4);
 		default: throw "Unsupported RT format "+tex.format;
 		}
 	}
@@ -281,6 +282,7 @@ class PipelineBuilder {
 		case [4, 3]: RGBA16U;
 		case [2, 4]: RG11B10UF;
 		case [3, 4]: RGB10A2;
+		case [4, 4]: SRGB_ALPHA;
 		default: throw "Invalid RT bits "+ rtBits;
 		}
 	}

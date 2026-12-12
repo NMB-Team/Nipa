@@ -33,6 +33,15 @@ class MipMaps extends ScreenFx<GenerateMipMapsShader> {
 	}
 
     public function apply( from : h3d.mat.Texture ) {
+		#if (hl && bael && gfx_dx12)
+		var driver = #if render_graph h3d.impl.RenderGraphDriver.unwrap(engine.driver) #else engine.driver #end;
+		if( Std.isOfType(driver, h3d.impl.driver.dx12.DX12Driver) ) {
+			from.alloc();
+			engine.driver.generateMipMaps(from);
+			return;
+		}
+		#end
+
         var texCopy = new Texture(from.width, from.height, [Target, Writable, MipMapped, ManualMipMapGen], from.format);
         texCopy.filter = Nearest;
         texCopy.mipMap = Nearest;

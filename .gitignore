@@ -13,5 +13,8 @@ bin
 /tools/meshtools/out
 *.exe
 /shaders
-tests
+/tests/*
+!/tests/DX12Mipmaps.hx
+!/tests/dx12-mipmaps.hxml
+!/tests/dx12-mipmaps.md
 .DS_Store
