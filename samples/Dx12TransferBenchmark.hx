@@ -45,7 +45,7 @@ class Dx12TransferBenchmark extends hxd.App {
 			upload_pages_destroyed: @:privateAccess h3d.impl.driver.dx12.memory.BufferMemoryType.benchmarkResourceDestructions,
 			async_resources_created: @:privateAccess d.benchmarkReadbackCreations,
 			async_resources_destroyed: @:privateAccess d.benchmarkReadbackDestructions,
-			upload_reserved: @:privateAccess d.uploadBufferAlloc.getTotalSize(),
+			copy_ring_capacity_bytes: h3d.impl.driver.dx12.DX12Driver.COPY_BUFFER_SIZE,
 			dynamic_reserved: dynamicBytes,
 			async_reserved: @:privateAccess d.asyncReadbackBufferSize,
 			completed: completed
@@ -99,9 +99,12 @@ class Dx12TransferBenchmark extends hxd.App {
 	}
 
 	static function main() {
-		h3d.impl.driver.dx12.DX12Driver.DEBUG = Sys.args().indexOf("--debug") >= 0;
-		if (Sys.args().indexOf("--trim") >= 0)
-			h3d.impl.driver.dx12.DX12Driver.UPLOAD_CACHE_IDLE_FRAMES = 120;
+		final args = Sys.args();
+		if (args.indexOf("--trim") >= 0) {
+			Sys.stderr().writeString("--trim is no longer supported: the DX12 upload pool was replaced by a shared copy ring.\n");
+			Sys.exit(2);
+		}
+		h3d.impl.driver.dx12.DX12Driver.DEBUG = args.indexOf("--debug") >= 0;
 		new Dx12TransferBenchmark();
 	}
 }
