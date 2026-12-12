@@ -147,7 +147,6 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	var bindlessSamplerHeap : BlockHeap;
 	var indirectCommand : CommandSignature;
 
-	var currentFrame : Int;
 	var fenceValue : Int64 = 0;
 	var currentPass : h3d.mat.Pass;
 
@@ -531,9 +530,10 @@ class DX12Driver extends h3d.impl.driver.Driver {
 				releaseAsyncReadbackBuffer();
 		}
 		frameCount = hxd.Timer.frameCount;
-		currentFrame = Driver.getCurrentBackBufferIndex();
-		var prevFrame = frame;
-		frame = frames[currentFrame];
+
+		frame = frames[Driver.getCurrentBackBufferIndex()];
+		waitForFrame();
+
 		frame.allocator.reset();
 		frame.commandList.reset(frame.allocator, null);
 		frame.dynamicBufferAlloc.reset(frame.dynamicBufferAlloc.getTotalSize() >= COPY_STREAM_SIZE);
@@ -3816,7 +3816,6 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		upscaling.beforeQueuePresent();
 		directQueue.present(hxd.Window.getInstance().presentMode == hxd.PresentMode.Immediate ? 0 : 1);
 		upscaling.afterQueuePresent();
-		waitForFrame(Driver.getCurrentBackBufferIndex());
 		beginFrame();
 
 		if( hasDeviceError ) {
@@ -3831,14 +3830,14 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 	}
 
-	function waitForFrame( index : Int ) {
-		var frame = frames[index];
+	function waitForFrame() {
 		if( fence.getValue() < frame.fenceValue ) {
 			fence.setEvent(frame.fenceValue, fenceEvent);
 			#if dx12_graph_profile
 			final stallStart = haxe.Timer.stamp();
 			#end
-			fenceEvent.wait(-1);
+			if( !fenceEvent.wait(-1) )
+				throw "Failed to wait for DX12 frame completion";
 			#if dx12_graph_profile
 			frameFenceWaitSeconds += haxe.Timer.stamp() - stallStart;
 			#end
