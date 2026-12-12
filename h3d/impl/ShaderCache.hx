@@ -16,6 +16,7 @@ class ShaderCache {
 	var mode : ShaderCacheMode;
 	var dirty = false;
 	var canSave = true;
+	var suspendSave = false;
 	public var allowSave = true;
 	var newKeys : Array<String>;
 	var rewriteLocal : Bool;
@@ -185,7 +186,7 @@ class ShaderCache {
 			sources.set(key, source);
 		unlock();
 
-		if( !allowSave )
+		if( !allowSave || suspendSave )
 			return;
 
 		#if nipa_mt_hxsl_cache

@@ -67,6 +67,7 @@ class DX12FsrBackend extends UpscalingBackend {
 	var fgContextHeight = -1;
 	var fgContextFlags = -1;
 	var fgContextResult = 0;
+	var fgActive : Bool;
 	var fgMode : FrameGenMode = Off;
 	var fgPendingRelease : Bool;
 	var fgFrameId = 0;
@@ -126,20 +127,56 @@ class DX12FsrBackend extends UpscalingBackend {
 		}
 	}
 
+	override function activateFrameGen( active : Bool ) {
+		fgActive = active;
+	}
+
 	override function afterCreateQueue() {
-		if( !supported.has(FrameGen) )
+		createSwapChain();
+	}
+
+	override function createSwapChain() {
+		if( !fgActive || !supported.has(FrameGen) || proxy != null )
 			return;
 		var res = 0;
-		proxy = BaelFsr.createSwapChain(driver.window, driver.nativeFactory, driver.nativeQueue, driver.window.width, driver.window.height, DX12Driver.BUFFER_COUNT, R8G8B8A8_UNORM, res);
+		var width = driver.currentWidth > 0 ? driver.currentWidth : driver.window.width;
+		var height = driver.currentHeight > 0 ? driver.currentHeight : driver.window.height;
+		proxy = BaelFsr.createSwapChain(driver.window, driver.nativeFactory, driver.nativeQueue, width, height, DX12Driver.BUFFER_COUNT, R8G8B8A8_UNORM, res);
 		swapChainResult = res;
 		if( proxy == null ) {
 			trace('FSR frame generation swapchain unavailable ($res)');
 			supported.unset(FrameGen);
 			return;
 		}
+		fgMode = Off;
+		fgPendingRelease = false;
+		fgConfiguredFrame = -1;
+		fgPreparedFrame = -1;
+		fgConfigureResult = 0;
+		fgPrepareResult = 0;
 		driver.setSwapChain(proxy);
 		var version = BaelFsr.getEffectVersion(postProcessDevice, FSREffect.FRAME_GENERATION);
 		fgName = version == null ? "FSR FG" : "FSR FG " + version;
+	}
+
+	override function beforeSwapChainRecreate() {
+		if( proxy != null )
+			destroyFgContext();
+	}
+
+	override function releaseSwapChain() {
+		if( proxy == null )
+			return;
+		destroyFgContext();
+		BaelFsr.waitForPresents();
+		BaelFsr.destroySwapChainContext();
+		var swapChain = driver.swapChain;
+		driver.setSwapChain(null);
+		BaelFsr.releaseSwapChain(swapChain);
+		proxy = null;
+		fgMode = Off;
+		fgPendingRelease = false;
+		uiRegistered = false;
 	}
 
 	override function beforePresent() {
@@ -170,15 +207,7 @@ class DX12FsrBackend extends UpscalingBackend {
 	override function dispose() {
 		if( proxy != null ) {
 			driver.waitGpu();
-			destroyFgContext();
-			BaelFsr.waitForPresents();
-			BaelFsr.destroySwapChainContext();
-			var swapChain = driver.swapChain;
-			driver.setSwapChain(null);
-			var refsLeft = BaelFsr.releaseSwapChain(swapChain);
-			if( Upscaling.DEBUG || refsLeft != 0 )
-				trace('FSR frame generation swapchain released ($refsLeft refs left)');
-			proxy = null;
+			releaseSwapChain();
 		}
 		destroyContext();
 		if( antiLag2Ready ) {

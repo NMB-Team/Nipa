@@ -16,11 +16,11 @@ class ResourceAllocator extends FreeListAllocator {
 	var pageSize : Int;
 	var allocInfo = new ResourceAllocationInfo();
 
-	public function new(pageSize:Int, buffers = false) {
+	public function new(pageSize:Int, buffers = false, targets = false) {
 		this.pageSize = pageSize;
 		var policy = new ScalePolicy(pageSize, 1);
-		super(new ResourceMemoryType(buffers), policy);
-		name = buffers ? "BufferHeap" : "TextureHeap";
+		super(new ResourceMemoryType(buffers, targets), policy);
+		name = buffers ? "BufferHeap" : targets ? "TargetHeap" : "TextureHeap";
 	}
 
 	public function getAllocSize(t:h3d.mat.Texture, desc:ResourceDesc) {
@@ -35,14 +35,24 @@ class ResourceAllocator extends FreeListAllocator {
 		return allocInfo.sizeInBytes.low;
 	}
 
-	public function allocResource(td:ResourceData, desc:ResourceDesc, size:Int, state:bael.d3d12.resource.Resources.ResourceState) {
+	public function getTargetAllocSize(t:h3d.mat.Texture, desc:ResourceDesc, maxSize:Int) {
+		if( t.mipLevels > 1 || t.layerCount > 1 || desc.sampleDesc.count > 1 )
+			return -1;
+
+		desc.alignment = 0;
+		Dx12.getResourceAllocationInfo(desc, allocInfo);
+
+		return allocInfo.sizeInBytes.high != 0 || allocInfo.sizeInBytes.low <= 0 || allocInfo.sizeInBytes.low > maxSize ? -1 : allocInfo.sizeInBytes.low;
+	}
+
+	public function allocResource(td:ResourceData, desc:ResourceDesc, size:Int, state:bael.d3d12.resource.Resources.ResourceState, ?clear:bael.d3d12.Types.ClearValue) {
 		var memory = try alloc(size, null, desc.alignment.low == 0 ? DEFAULT_ALIGN : desc.alignment.low) catch( e : String ) {
 			if( e == "Out of memory" )
 				return null;
 			throw e;
 		}
 		var heap : Heap = memory.page.ref;
-		var res = Dx12.createPlacedResource(heap, memory.offset, desc, state, null);
+		var res = Dx12.createPlacedResource(heap, memory.offset, desc, state, clear);
 		if( res == null ) {
 			free(memory);
 			trim(pageSize);

@@ -137,6 +137,10 @@ class HtmlText extends Text {
 					(cast (e, TileGroup)).drawWith(ctx, this);
 			}
 			glyphs.drawWith(ctx, this);
+			for( e in elements ) {
+				var g = Std.downcast(e, TileGroup);
+				if( g != null && g.visible ) g.drawWith(ctx, this);
+			}
 			dropMatrix.enabled = false;
 			absX = oldX;
 			absY = oldY;
