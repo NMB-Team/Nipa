@@ -33,6 +33,8 @@ class DX12Frame {
 	public var placedToFree : Array<ResourceData> = [];
 	public var texHandlesToRelease : Array<Int> = [];
 	public var bufHandlesToRelease : Array<h3d.BufferHandle> = [];
+	public var mipHeap : ScratchHeap;
+	public var mipHeapCache : ScratchHeapArray;
 	public var srvHeap : ScratchHeap;
 	public var samplerHeap : ScratchHeap;
 	public var srvHeapCache : ScratchHeapArray;

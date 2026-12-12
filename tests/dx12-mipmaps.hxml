@@ -1,0 +1,9 @@
+-cp tests
+-lib nipa
+-lib bael
+-D gfx_dx12
+-D default_gfx_dx12
+-D hl-ver=1.16.0
+-D windowSize=64x64
+-main DX12Mipmaps
+-hl tests/dx12-mipmaps.hl

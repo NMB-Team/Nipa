@@ -2,6 +2,7 @@ package h3d.impl.driver.dx12.resource;
 
 #if (bael && gfx_dx12)
 import bael.d3d12.Types.DxgiFormat;
+import bael.d3d12.resource.Resources.ResourceFlag;
 
 import h3d.impl.driver.dx12.descriptor.BlockHeap;
 
@@ -10,6 +11,9 @@ class TextureData extends ResourceData {
 	public var mipCount = 1;
 	public var arraySize = 1;
 	public var planeCount = 1;
+	public var mipWriteFlag : Null<ResourceFlag>;
+	public var uploadedMips : Array<Int>;
+	public var initializedMipTargets : Array<Int>;
 
 	public inline function subresource(mip : Int, layer : Int, plane : Int) {
 		return mip + (layer + plane * arraySize) * mipCount;

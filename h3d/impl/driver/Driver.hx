@@ -70,6 +70,12 @@ class Driver {
 		#end
 	}
 
+	@:noCompletion
+	public function checkMipMapGen(texture : h3d.mat.Texture, mip : Int, layer : Int) {
+		if( mip == 0 && texture.flags.has(MipMapped) && !texture.flags.has(ManualMipMapGen) && layer == texture.layerCount - 1 )
+			generateMipMaps(texture);
+	}
+
 	public function generateMipMaps( texture : h3d.mat.Texture ) {
 		throw "Mipmaps auto generation is not supported on this platform";
 	}

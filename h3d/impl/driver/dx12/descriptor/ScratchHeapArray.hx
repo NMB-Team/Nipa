@@ -60,6 +60,11 @@ class ScratchHeapArray {
 		cursor--;
 	}
 
+	public function dispose() {
+		for( h in heaps ) (cast @:privateAccess h.heap : bael.d3d12.resource.Resources.Dx12Resource).release();
+		heaps = [];
+	}
+
 	public function getSize() {
 		var size : Float = 0;
 		for(h in heaps)

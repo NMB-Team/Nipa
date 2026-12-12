@@ -226,6 +226,24 @@ class RenderGraphDriver extends Driver {
 		d.uploadTexturePixels(t, pixels, mipLevel, side);
 	}
 
+	@:noCompletion
+	public static function unwrap(driver : Driver) : Driver {
+		while( Std.isOfType(driver, RenderGraphDriver) )
+			driver = (cast driver : RenderGraphDriver).d;
+		return driver;
+	}
+
+	override function checkMipMapGen(t : h3d.mat.Texture, mip : Int, layer : Int) {
+		if( t.mipLevels > 1 && mip == t.residentMip && !t.flags.has(ManualMipMapGen) )
+			RenderGraph.frame.recordTexture(t, ShaderWrite);
+		d.checkMipMapGen(t, mip, layer);
+	}
+
+	override function generateMipMaps(t : h3d.mat.Texture) {
+		RenderGraph.frame.recordTexture(t, ShaderWrite);
+		d.generateMipMaps(t);
+	}
+
 	override function supportsDisjointRenderGraphViews() {
 		return d.supportsDisjointRenderGraphViews();
 	}
