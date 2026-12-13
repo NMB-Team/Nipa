@@ -418,10 +418,11 @@ class Video extends Drawable {
 			#if dx12
 			uploadVideoElement();
 			#else
-			@:privateAccess cast (@:privateAccess texture.mem.driver, h3d.impl.driver.opengl.OpenGLDriver).uploadTextureVideoElement(texture, v, 0, 0);
-			#end
+			final driver = @:privateAccess texture.mem.driver;
+			@:privateAccess cast(driver, h3d.impl.driver.opengl.OpenGLDriver).uploadTextureVideoElement(texture, v, 0, 0);
 			texture.flags.set(WasCleared);
-			texture.checkMipMapGen(0, 0);
+			driver.checkMipMapGen(texture, 0, 0);
+			#end
 		}
 		#elseif (hl && hlvideo)
 		var frame = cache.currentFrame();

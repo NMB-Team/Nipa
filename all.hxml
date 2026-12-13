@@ -16,7 +16,6 @@
 
 -hl nipa.hl
 -lib bael
--lib hlopenal
 -xml nipa_hl.xml
 hxsl.CacheFileBuilder
 -D default_gfx_opengl
@@ -27,7 +26,6 @@ hxsl.CacheFileBuilder
 
 -hl nipa.hl
 -lib bael
--lib hlopenal
 -xml nipa_vulkan.xml
 hxsl.CacheFileBuilder
 -D default_gfx_vulkan
@@ -38,7 +36,6 @@ hxsl.CacheFileBuilder
 
 -hl nipa.hl
 -lib bael
--lib hlopenal
 -xml nipa_d3d11.xml
 -D default_gfx_dx11
 -D gfx_dx11
@@ -48,7 +45,6 @@ hxsl.CacheFileBuilder
 
 -hl nipa.hl
 -lib bael
--lib hlopenal
 -D default_gfx_dx12
 -D gfx_dx12
 -xml nipa_d3d12.xml
@@ -58,7 +54,6 @@ hxsl.CacheFileBuilder
 
 -hl nipa.hl
 -lib bael
--lib hlopenal
 -xml nipa_metal.xml
 hxsl.CacheFileBuilder
 -D default_gfx_metal
