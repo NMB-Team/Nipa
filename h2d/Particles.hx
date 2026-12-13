@@ -716,7 +716,7 @@ class Particles extends Drawable {
 		for( g in groups ) {
 			if ( g.needRebuild && g.enable )
 				g.rebuild();
-			if( @:privateAccess g.batch.first != null )
+			if( !g.batch.isEmpty() )
 				hasPart = true;
 		}
 		if( !hasPart )

@@ -13,6 +13,9 @@ package h2d;
 @:allow(h2d)
 class Tile {
 
+	static var spriteRevision = 0.;
+	var spriteStamp = -1.;
+
 	var innerTex : h3d.mat.Texture;
 
 	var u : Float;
@@ -54,6 +57,7 @@ class Tile {
 	}
 
 	function notifyCullingUsers() {
+		if( spriteStamp >= 0 ) spriteStamp = ++spriteRevision;
 		#if !macro
 		@:privateAccess {
 			var bitmap = cullingUsers;
@@ -157,6 +161,7 @@ class Tile {
 	}
 
 	function setTexture(tex : h3d.mat.Texture) {
+		if( tex == null && spriteStamp >= 0 ) spriteStamp = ++spriteRevision;
 		this.innerTex = tex;
 		if( tex != null ) {
 			this.u = x / tex.width;
@@ -168,6 +173,7 @@ class Tile {
 	}
 
 	inline function updateUVs() {
+		if( spriteStamp >= 0 ) spriteStamp = ++spriteRevision;
 		if( rotated ) {
 			u0 = u2;
 			v0 = v;
@@ -326,6 +332,7 @@ class Tile {
 	**/
 	public function dispose() : Void {
 		if( innerTex != null ) innerTex.dispose();
+		if( spriteStamp >= 0 ) spriteStamp = ++spriteRevision;
 		innerTex = null;
 	}
 
