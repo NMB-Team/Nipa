@@ -9,9 +9,22 @@ import hxd.BufferFormat;
 @:allow(h2d.impl.BatchDrawState)
 @:allow(h3d.impl.MemoryManager)
 class QuadInstances {
+	#if nipa_measure_instance_uploads
+	static var uploadedBytes = 0.;
+	#end
+
 	static inline var MIN_BATCH_SIZE = 8;
 	static inline var COMPACT = 1;
 	static inline var AFFINE = 2;
+	static inline var INDEXED = 2;
+	static inline var ARRAY = 4;
+	static inline var NATIVE_INDEXED = 6;
+
+	static inline function isAffine(mode:Int) return (mode & 1) == 0;
+	static inline function isIndexed(mode:Int) return (mode > INDEXED && mode <= ARRAY) || isNativeIndexed(mode);
+	static inline function isArray(mode:Int) return mode > ARRAY && mode <= NATIVE_INDEXED;
+	static inline function isNativeIndexed(mode:Int) return mode > NATIVE_INDEXED;
+	static inline function formatSlot(mode:Int) return (mode > ARRAY ? mode - INDEXED : mode) - 1;
 
 	static final unitFormat = BufferFormat.make([{ name : "position", type : DVec2 }]);
 	static final compactFormat = BufferFormat.make([
@@ -26,28 +39,33 @@ class QuadInstances {
 		{ name : "quadBasis", type : DVec3 },
 	]);
 
-	static final compactStreams = MultiFormat.make([unitFormat, compactFormat]);
-	static final affineStreams = MultiFormat.make([unitFormat, affineFormat]);
+	static final formats = [compactFormat, affineFormat,
+		compactFormat.append("quadTexture", DVec2),
+		affineFormat.append("quadTexture", DVec2),
+		compactFormat.append("quadNativeTexture", DVec4),
+		affineFormat.append("quadNativeTexture", DVec4),
+	];
+	static final streamFormats = [for( format in formats ) MultiFormat.make([unitFormat, format])];
 
-	var streams : Array<h3d.Buffer> = [null, null];
-	var streamPositions : Array<Int> = [0, 0];
+	var streams : Array<h3d.Buffer> = [null, null, null, null, null, null];
+	var streamPositions : Array<Int> = [0, 0, 0, 0, 0, 0];
 	var buffers : Array<h3d.Buffer> = [null, null];
 	var commands = new h3d.impl.InstanceBuffer();
 	var offset = 0;
 
 	#if (hl && bael && gfx_vulkan)
-	var mapped : Array<h3d.Buffer> = [null, null];
+	var mapped : Array<h3d.Buffer> = [null, null, null, null, null, null];
 	#end
 
 	function new() {}
 
-	static inline function format(mode:Int) return mode == COMPACT ? compactFormat : affineFormat;
+	static inline function format(mode:Int) return formats[formatSlot(mode)];
 
 	@:access(h2d.Tile)
 	static inline function write(data:hxd.FloatBuffer, pos:Int, mode:Int, t:h2d.Tile, x:Float, y:Float,
 			dx:Float, dy:Float, crossX:Float, crossY:Float, r:Float, g:Float, b:Float, a:Float) {
 		var u0 = t.u0, v0 = t.v0, u1 = t.u3, v1 = t.v3;
-		if( mode == COMPACT ) {
+		if( !isAffine(mode) ) {
 			// the sign encodes the atlas orientation after normalizing the rectangle
 			if( dx < 0 ) {
 				x += dx;
@@ -98,7 +116,7 @@ class QuadInstances {
 		emit(g);
 		emit(b);
 		emit(a);
-		if( mode == AFFINE ) {
+		if( isAffine(mode) ) {
 			emit(crossX);
 			emit(crossY);
 			emit(t.rotated ? 1. : 0.);
@@ -107,9 +125,26 @@ class QuadInstances {
 		return pos;
 	}
 
+	static inline function writeHandle(data:hxd.FloatBuffer, pos:Int, mode:Int, handle:haxe.Int64) {
+		if( isNativeIndexed(mode) ) {
+			// each 16-bit part survives conversion through a float vertex attribute
+			data[pos++] = handle.low & 0xFFFF;
+			data[pos++] = handle.low >>> 16;
+			data[pos++] = handle.high & 0xFFFF;
+			data[pos++] = handle.high >>> 16;
+		} else {
+			data[pos++] = handle.low;
+			data[pos++] = handle.high;
+		}
+		return pos;
+	}
+
 	function upload(engine:h3d.Engine, data:hxd.FloatBuffer, count:Int, mode:Int, start = 0) {
 		var fmt = format(mode);
-		var slot = mode - 1;
+		var slot = formatSlot(mode);
+		#if nipa_measure_instance_uploads
+		uploadedBytes += count * fmt.strideBytes;
+		#end
 
 		#if (hl && bael && gfx_vulkan)
 		var vulkan = Std.downcast(engine.driver, h3d.impl.driver.vulkan.VulkanDriver);
@@ -149,7 +184,7 @@ class QuadInstances {
 	function draw(engine:h3d.Engine, mode:Int, start:Int, count:Int) {
 		buffers[0] = @:privateAccess engine.mem.get2DUnitQuad();
 		commands.setCommand(count, 6);
-		var fmt = mode == COMPACT ? compactStreams : affineStreams;
+		var fmt = streamFormats[formatSlot(mode)];
 		engine.renderInstancedStreams(fmt, buffers, engine.mem.getQuadIndexes(4), commands,
 			offset + start * format(mode).strideBytes);
 	}

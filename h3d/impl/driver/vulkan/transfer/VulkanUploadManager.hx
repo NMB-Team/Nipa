@@ -52,6 +52,7 @@ class VulkanUploadManager {
 	final context:Context;
 	final allocator:VulkanMemoryAllocator;
 	final imageRegion = new VkBufferImageCopy();
+	final copyRanges = new hl.Bytes(128 * 8);
 	final pageSize:Int;
 	final frames:Array<Array<VulkanUploadPage>>;
 	final frameDemand:Array<Int>;
@@ -119,8 +120,34 @@ class VulkanUploadManager {
 		final page = allocatedPage;
 		final offset = allocatedOffset;
 		writeUpload(page, offset, source, sourceOffset, size);
-		VulkanResourceState.transitionBuffer(command, destination, TransferDestination, Int64.ofInt(destinationOffset), Int64.ofInt(size));
+		VulkanResourceState.transitionBuffer(command, destination, TransferDestination, 0, destination.size);
 		command.copyBuffer2(page.buffer.buffer, destination.buffer, (Int64.ofInt(offset) : hl.I64), (Int64.ofInt(destinationOffset) : hl.I64), (Int64.ofInt(size) : hl.I64));
+	}
+
+	@:allow(h3d.impl.driver.vulkan.VulkanDriver)
+	function uploadBufferRanges(command:VkCommandBuffer, destination:VulkanBuffer, source:hl.Bytes, ranges:Array<Int>, stride:Int) {
+		var size = 0;
+		for( i in 0...(ranges.length >> 1) ) {
+			var start = ranges[i << 1] * stride;
+			var end = ranges[(i << 1) + 1] * stride;
+			copyRanges.setI32(i * 8, start);
+			copyRanges.setI32(i * 8 + 4, end - start);
+			size += end - start;
+		}
+
+		allocate(size, 16);
+		var page = allocatedPage;
+		var offset = allocatedOffset;
+		for( i in 0...(ranges.length >> 1) ) {
+			var start = copyRanges.getI32(i * 8);
+			var length = copyRanges.getI32(i * 8 + 4);
+			writeUpload(page, offset, source, start, length);
+			offset += length;
+		}
+
+		// the destination tracks state for the whole allocation
+		VulkanResourceState.transitionBuffer(command, destination, TransferDestination, 0, destination.size);
+		command.copyBufferRanges(page.buffer.buffer, destination.buffer, (Int64.ofInt(allocatedOffset) : hl.I64), ranges.length >> 1, copyRanges);
 	}
 
 	public function uploadConstants(source:hl.Bytes, sourceOffset:Int, size:Int, alignment:Int, upload:VulkanConstantUpload) {

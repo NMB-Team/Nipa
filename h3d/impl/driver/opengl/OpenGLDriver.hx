@@ -26,11 +26,16 @@ private typedef GLShader = js.html.webgl.Shader;
 private typedef Framebuffer = js.html.webgl.Framebuffer;
 #elseif bael
 import bael.opengl.OpenGL;
+#if hl
+import bael.opengl.resource.BindlessTextures;
+import bael.opengl.resource.BindlessTextures.TextureFence;
+private typedef IndexedTextureView = { view:bael.opengl.resource.Textures.Texture, handle:h3d.mat.TextureHandle };
+#end
 private typedef Uniform = bael.opengl.shader.Shaders.Uniform;
 private typedef Program = bael.opengl.shader.Shaders.Program;
 private typedef GLShader = bael.opengl.shader.Shaders.Shader;
 private typedef Framebuffer = bael.opengl.render.Framebuffers.Framebuffer;
-private typedef Texture = { t : bael.opengl.resource.Textures.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int, ?uploadSizes : Map<Int, { width : Int, height : Int }> #if multidriver, driver : Driver #end };
+private typedef Texture = { t : bael.opengl.resource.Textures.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int, ?uploadSizes : Map<Int, { width : Int, height : Int }> #if hl, ?indexedViews:Map<Int, IndexedTextureView>, ?immutable2D:Bool #end #if multidriver, driver : Driver #end };
 private typedef Query = h3d.impl.driver.Query;
 private typedef GlQuery = { q : bael.opengl.query.Queries.Query, kind : QueryKind };
 private typedef VertexArray = bael.opengl.vertex.VertexArrays.VertexArray;
@@ -63,6 +68,10 @@ class OpenGLDriver extends Driver {
 	var supportsTimerQueries = false;
 	#if hl
 	var readbackCancels : Array<Void -> Void> = [];
+	var indexed2DSupported:Null<Bool>;
+	var indexedViewCount = 0;
+	var pendingIndexedViews:Array<IndexedTextureView> = [];
+	var retiredIndexedViews:Array<{fence:TextureFence, views:Array<IndexedTextureView>}> = [];
 	// Opt-in CPU timing; present runs outside Cadence's main-loop timer.
 	var profilePresent = Sys.getEnv("BAEL_GL_PROFILE") != null;
 	var profilePresentMs = 0.;
@@ -356,6 +365,9 @@ class OpenGLDriver extends Driver {
 		glout.version = shaderVersion;
 		#if !usegl
 		@:privateAccess glout.intelDriverFix = isIntelGpu;
+		#end
+		#if (hl && bael)
+		glout.supportsNativeBindless = supportsIndexed2D();
 		#end
 		return glout;
 	}
@@ -1346,6 +1358,14 @@ class OpenGLDriver extends Driver {
 			checkError();
 		}
 		#else
+		#if (hl && bael)
+		if( bind == GL.TEXTURE_2D && supportsIndexed2D() && t.format.match(RGBA | BGRA | SRGB_ALPHA) ) {
+			tt.immutable2D = true;
+			if( tt.internalFmt == GL.RGBA ) tt.internalFmt = GL.RGBA8;
+			gl.texStorage2D(bind, mipCount, tt.internalFmt, tt.width, tt.height);
+			checkError();
+		} else
+		#end
 		for(mip in 0...mipCount) {
 			var w = hxd.Math.imax(1, tt.width >> mip);
 			var h = hxd.Math.imax(1, tt.height >> mip);
@@ -1504,8 +1524,14 @@ class OpenGLDriver extends Driver {
 		context.makeCurrent();
 		#end
 
-		var tt = t.t;
+		var tt:Texture = t.t;
 		if( tt == null ) return;
+		#if (hl && bael)
+		if( tt.indexedViews != null ) {
+			for( view in tt.indexedViews ) pendingIndexedViews.push(view);
+			tt.indexedViews = null;
+		}
+		#end
 		t.t = null;
 		for( i in 0...boundTextures.length )
 			if( boundTextures[i] == tt )
@@ -1520,6 +1546,102 @@ class OpenGLDriver extends Driver {
 
 		gl.deleteBuffer(b.vbuf);
 	}
+
+	#if (hl && bael)
+	override function supportsIndexed2D() {
+		if( indexed2DSupported == null )
+			indexed2DSupported = BindlessTextures.supportsBindlessTextures();
+		return indexed2DSupported == true;
+	}
+
+	override function usesNativeIndexed2DHandles() return true;
+
+	override function getIndexed2DHandle(texture:h3d.mat.Texture):h3d.mat.TextureHandle {
+		final data:Texture = texture.t;
+		if( !data.immutable2D ) return null;
+
+		final bits = texture.bits;
+		var views = data.indexedViews;
+		final cached = views == null ? null : views.get(bits);
+		if( cached != null ) {
+			texture.lastFrame = frame;
+			return cached.handle;
+		}
+
+		final startMip = hxd.Math.imax(texture.residentMip, texture.startingMip);
+		final levels = texture.mipLevels - startMip;
+		if( levels <= 0 || indexedViewCount >= 8192 ) return null;
+
+		context.makeCurrent();
+		final view = BindlessTextures.createTextureView2D(data.t, data.internalFmt, startMip - texture.residentMip, levels);
+		if( view == null ) return null;
+		gl.bindTexture(GL.TEXTURE_2D, view);
+		final filters = TFILTERS[Type.enumIndex(texture.mipMap)][Type.enumIndex(texture.filter)];
+		final wrap = TWRAP[Type.enumIndex(texture.wrap)];
+		gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, filters[0]);
+		gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, filters[1]);
+		gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, wrap);
+		gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, wrap);
+		gl.texParameterf(GL.TEXTURE_2D, GL.TEXTURE_LOD_BIAS, texture.lodBias);
+		restoreBind();
+
+		final value:haxe.Int64 = BindlessTextures.makeTextureResident(view);
+		if( value == 0 ) {
+			gl.deleteTexture(view);
+			return null;
+		}
+
+		final handle = @:privateAccess new h3d.mat.TextureHandle(texture, value);
+		if( views == null ) data.indexedViews = views = [];
+		views.set(bits, {view: view, handle: handle});
+		indexedViewCount++;
+		texture.lastFrame = frame;
+		return handle;
+	}
+
+	function collectIndexedViews(wait:Bool) {
+		if( pendingIndexedViews.length != 0 ) {
+			final fence = BindlessTextures.createTextureRetirementFence();
+			if( fence != null ) {
+				retiredIndexedViews.push({fence: fence, views: pendingIndexedViews});
+				pendingIndexedViews = [];
+			}
+		}
+
+		while( retiredIndexedViews.length != 0 ) {
+			final batch = retiredIndexedViews[0];
+			if( !BindlessTextures.completeTextureRetirementFence(batch.fence, wait) ) break;
+			retiredIndexedViews.shift();
+			for( entry in batch.views ) {
+				BindlessTextures.makeTextureNonResident(entry.handle.handle);
+				gl.deleteTexture(entry.view);
+				indexedViewCount--;
+			}
+		}
+	}
+
+	var arrayLayerLimit = -1;
+
+	override function textureArrayBatchLimit() {
+		if( arrayLayerLimit < 0 )
+			arrayLayerLimit = glES == null && hasFeature(ResidentMips) ? gl.getConfigParameter(0x88FF) : 0;
+		return arrayLayerLimit;
+	}
+
+	override function copyTextureToArrayLayer(from:h3d.mat.Texture, to:h3d.mat.TextureArray, layer:Int) {
+		context.makeCurrent();
+		final src = from.t;
+		final dst = to.t;
+		for( mip in 0...from.mipLevels ) {
+			final width = hxd.Math.imax(1, from.width >> mip);
+			final height = hxd.Math.imax(1, from.height >> mip);
+			gl.copyImageSubData(src.t, src.bind, mip, 0, 0, 0, dst.t, dst.bind, mip, 0, 0, layer, width, height, 1);
+		}
+
+		from.lastFrame = frame;
+		to.flags.set(WasCleared);
+	}
+	#end
 
 	#if bael
 	override function setResidentMip( t : h3d.mat.Texture, mip : Int ) : Bool {
@@ -1556,6 +1678,7 @@ class OpenGLDriver extends Driver {
 	#end
 
 	override function generateMipMaps( t : h3d.mat.Texture ) {
+		@:privateAccess t.arrayBatchRevision++;
 		#if bael
 		context.makeCurrent();
 		#end
@@ -1567,6 +1690,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadTextureBitmap( t : h3d.mat.Texture, bmp : hxd.BitmapData, mipLevel : Int, side : Int ) {
+		@:privateAccess t.arrayBatchRevision++;
 		#if bael
 		context.makeCurrent();
 		#end
@@ -1599,6 +1723,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadTexturePixels( t : h3d.mat.Texture, pixels : hxd.Pixels, mipLevel : Int, side : Int ) {
+		@:privateAccess t.arrayBatchRevision++;
 		#if bael
 		context.makeCurrent();
 		#end
@@ -1764,6 +1889,10 @@ class OpenGLDriver extends Driver {
 	override function dispose() {
 		#if (hl && bael)
 		while( readbackCancels.length > 0 ) readbackCancels.pop()();
+		if( pendingIndexedViews.length != 0 || retiredIndexedViews.length != 0 ) {
+			context.makeCurrent();
+			collectIndexedViews(true);
+		}
 		#end
 		super.dispose();
 	}
@@ -2037,7 +2166,9 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function end() {
-		// no gl finish or flush !
+		#if (hl && bael)
+		if( pendingIndexedViews.length != 0 || retiredIndexedViews.length != 0 ) collectIndexedViews(false);
+		#end
 	}
 
 	override function present() {
@@ -2491,6 +2622,7 @@ class OpenGLDriver extends Driver {
 
 	// Draws video element directly onto Texture. Used for video rendering.
 	private function uploadTextureVideoElement( t : h3d.mat.Texture, v : js.html.VideoElement, mipLevel : Int, side : Int ) {
+		@:privateAccess t.arrayBatchRevision++;
 		var cubic = t.flags.has(Cube);
 		var bind = getBindType(t);
 		if( t.flags.has(IsArray) ) throw "TODO:texImage3D";

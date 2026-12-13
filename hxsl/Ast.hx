@@ -353,6 +353,7 @@ enum TGlobal {
 	AtomicOr;
 	BitCount;
 	ToUInt;
+	TextureGrad;
 }
 
 enum SyntaxArgAccess {

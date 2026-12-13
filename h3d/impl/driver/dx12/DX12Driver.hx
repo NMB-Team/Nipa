@@ -146,6 +146,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	var cpuSrvHeap : BlockHeap;
 	var cpuSamplerHeap : ScratchHeap;
 	var cpuSamplersIndex : Map<Int, Int>;
+	var singleSamplerTables : Map<Int, Address> = [];
 	var bindlessSrvHeap : BlockHeap;
 	var bindlessSamplerHeap : BlockHeap;
 	var indirectCommand : CommandSignature;
@@ -208,6 +209,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	var useDepthClamp : Bool = false;
 	var useSM6_6 = false;
 	var errorTex : h3d.mat.Texture;
+	var indexed2DResources:Array<TextureData> = [];
 	var textureHandles : Map<h3d.mat.Texture, Map<Int, h3d.mat.TextureHandle>> = [];
 	var samplerHandles : Map<Int, Int> = [];
 
@@ -297,7 +299,6 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		#if fsr_allowed backends.push(new h3d.impl.driver.dx12.upscaling.DX12FsrBackend(this)); #end
 		upscaling = new Upscaling(this, backends);
 		reset();
-		useSM6_6 = h3d.impl.driver.Driver.requestedFeatures.has(Bindless) && checkSM6_6();
 	}
 
 	override function getMemoryUsage() {
@@ -350,15 +351,6 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		return true;
 	}
 
-	function checkSM6_6() : Bool {
-		var hasSM6_6 = false;
-		var shaderModel = new hl.Bytes(4);
-		shaderModel.setI32(0, HIGHEST_SHADER_MODEL);
-		Driver.checkFeatureSupport(SHADER_MODEL, shaderModel, 4);
-		hasSM6_6 = cast(SHADER_MODEL_6_6, Int) <= shaderModel.getI32(0);
-		return hasSM6_6;
-	}
-
 	function suppressDebugMessages() {
 		var ids = SUPPRESSED_MESSAGE_IDS;
 		if( ids.length == 0 ) return;
@@ -377,6 +369,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		upscaling.beforeCreateDevice();
 
 		compiledShaders = [];
+		indexed2DResources.resize(0);
 		psoConfigCache = PipelineCache.PipelineConfigCache.get();
 		psoConfigCache?.load();
 
@@ -387,6 +380,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		if( DRED )
 			flags = flags | DriverFlags.Dred;
 		driver = Driver.create(window, flags, DEVICE_NAME);
+		useSM6_6 = Driver.supportsDirectDescriptorIndexing();
 		if( DEBUG ) suppressDebugMessages();
 		frames = [];
 		targetAlloc = TARGET_HEAP_SIZE > 0 ? new ResourceAllocator(TARGET_HEAP_SIZE, false, true) : null;
@@ -517,20 +511,22 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		errorTexture.res.setName("errorTex");
 		errorTex.preventAutoDispose();
 
+		var errorTexView = getCpuTexView(errorTex);
 		bindlessSrvHeap = new BlockHeap(CBV_SRV_UAV, INITIAL_BINDLESS_SRV_COUNT, false);
 		bindlessSrvHeap.onFree = function(prev, prevSize) @:privateAccess {
 			copyDescriptorsSimple(prevSize, bindlessSrvHeap.address.value, prev.getHandle(false).value, CBV_SRV_UAV);
+			for( index in prevSize...bindlessSrvHeap.size )
+				copyDescriptorsSimple(1, bindlessSrvHeap.getCpuAddressAt(index), errorTexView, CBV_SRV_UAV);
 			flushHeaps();
 			(prev : Dx12Resource).release();
 		}
-		var errorTexView = getCpuTexView(errorTex);
 		for ( i in 0...bindlessSrvHeap.size)
 			copyDescriptorsSimple(1, bindlessSrvHeap.getCpuAddressAt(i), errorTexView, CBV_SRV_UAV);
 
 		bindlessSamplerHeap = new BlockHeap(SAMPLER, INITIAL_BINDLESS_SAMPLER_COUNT, false);
 		bindlessSamplerHeap.onFree = function(prev, prevSize) @:privateAccess {
 			copyDescriptorsSimple(prevSize, bindlessSamplerHeap.address.value, prev.getHandle(false).value, SAMPLER);
-			flushHeaps();
+			flushHeaps(0, 0, true);
 			(prev : Dx12Resource).release();
 		}
 		var errorTexSampler = getCpuSampler(errorTex);
@@ -587,6 +583,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		var errorTexView = getCpuTexView(errorTex);
 		while( frame.texHandlesToRelease.length > 0 ) {
 			var index = frame.texHandlesToRelease.pop();
+			if( index < indexed2DResources.length ) indexed2DResources[index] = null;
 			copyDescriptorsSimple(1, bindlessSrvHeap.getCpuAddressAt(index), errorTexView, CBV_SRV_UAV);
 			bindlessSrvHeap.disposeIndex(index);
 		}
@@ -620,7 +617,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		frame.mipHeapCache.reset();
 		frame.srvHeapCache.reset();
 		frame.samplerHeapCache.reset();
-		flushHeaps();
+		flushHeaps(0, 0, true);
 
 		upscaling.beginFrame();
 	}
@@ -1953,7 +1950,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			#if nipa_mt_hxsl_cache
 			compileMutex.release();
 			#end
-			throw "Shader using bindless detected, but Shader Model 6.6 is not used: " + (h3d.impl.driver.Driver.requestedFeatures.has(Bindless) ? "SM6_6 unavailable on this device." : "call h3d.impl.driver.Driver.requestFeature(Bindless) before creating the engine.");
+			throw "Bindless shaders require D3D12 Resource Binding Tier 3 and Shader Model 6.6";
 		}
 		#if nipa_mt_hxsl_cache
 		compileMutex.release();
@@ -1964,9 +1961,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		var c = new CompiledShader();
 
 		var rootStr = stringifyRootSignature(res.sign, "ROOT_SIGNATURE", res.params, res.paramsCount);
-		var vs = shader.mode == Compute ? null : compileSource(shader, shader.vertex, useSM6_6 ? "vs_6_6" : "vs_6_1", rootStr);
-		var ps = shader.mode == Compute ? null : compileSource(shader, shader.fragment, useSM6_6 ? "ps_6_6" : "ps_6_1", rootStr);
-		var cs = shader.mode == Compute ? compileSource(shader, shader.compute, useSM6_6 ? "cs_6_6" : "cs_6_1", rootStr) : null;
+		var vs = shader.mode == Compute ? null : compileSource(shader, shader.vertex, shader.hasBindless() ? "vs_6_6" : "vs_6_1", rootStr);
+		var ps = shader.mode == Compute ? null : compileSource(shader, shader.fragment, shader.hasBindless() ? "ps_6_6" : "ps_6_1", rootStr);
+		var cs = shader.mode == Compute ? compileSource(shader, shader.compute, shader.hasBindless() ? "cs_6_6" : "cs_6_1", rootStr) : null;
 
 		var signSize = 0;
 		var signBytes = Driver.serializeRootSignature(res.sign, 1, signSize);
@@ -2639,7 +2636,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		t.t = prevTd;
 		t.loadBits(prevBits);
 		if ( handles != null && frame != null )
-			flushHeaps();
+			flushHeaps(0, 0, true);
 		return td;
 	}
 
@@ -2689,6 +2686,11 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 	override function disposeTexture(t:h3d.mat.Texture) {
 		final texture:TextureData = t.t;
+		if( texture.indexed2DViews != null ) {
+			// buffered quads can still reference this resource after the Haxe texture is disposed
+			transition(texture, PIXEL_SHADER_RESOURCE);
+			flushTransitions();
+		}
 		#if (gfx_d3d12ma && !console)
 		if( texture.managed != null ) {
 			if( fence.getValue() >= texture.lastUseFence ) {
@@ -2705,6 +2707,12 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			disposeResource(texture);
 		}
 		disposeTextureViews(texture);
+		if( texture.indexed2DViews != null ) {
+			for( index in texture.indexed2DViews ) frame.texHandlesToRelease.push(index);
+			texture.indexed2DViews = null;
+			texture.indexed2DHandles = null;
+		}
+
 		var handles = textureHandles.get(t);
 		if( handles != null && t.realloc == null ) {
 			for( h in handles ) {
@@ -2725,6 +2733,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 
 	override function uploadTexturePixels(t:h3d.mat.Texture, pixels:hxd.Pixels, mipLevel:Int, side:Int) {
+		t.arrayBatchRevision++;
 		pixels.convert(t.format);
 		if( mipLevel >= t.mipLevels ) throw "Mip level outside texture range : " + mipLevel + " (max = " + (t.mipLevels - 1) + ")";
 		if( mipLevel < t.residentMip ) throw "Mip level " + mipLevel + " is not resident in " + t;
@@ -2880,6 +2889,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	}
 
 	override function generateMipMaps(t : h3d.mat.Texture) {
+		t.arrayBatchRevision++;
 		final texture : TextureData = t.t;
 		if( texture == null ) throw 'Cannot generate mipmaps for unallocated texture ${t}';
 		if( texture.mipCount <= 1 ) return;
@@ -3104,6 +3114,33 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	}
 
 
+	override function textureArrayBatchLimit() return 2048;
+
+	override function copyTextureToArrayLayer(from:h3d.mat.Texture, to:h3d.mat.TextureArray, layer:Int) {
+		final source:TextureData = from.t;
+		final target:TextureData = to.t;
+		transition(source, COPY_SOURCE);
+		transition(target, COPY_DEST);
+		flushTransitions();
+
+		final src = tmp.srcTextureLocation;
+		final dst = tmp.dstTextureLocation;
+		src.res = source.res;
+		dst.res = target.res;
+		src.type = SUBRESOURCE_INDEX;
+		dst.type = SUBRESOURCE_INDEX;
+		final levels = from.mipLevels;
+		for( mip in 0...levels ) {
+			src.subResourceIndex = mip;
+			dst.subResourceIndex = layer * levels + mip;
+			frame.commandList.copyTextureRegion(dst, 0, 0, 0, src, null);
+		}
+
+		markUsed(from);
+		markUsed(to);
+		to.flags.set(WasCleared);
+	}
+
 	override function copyTexture(from:h3d.mat.Texture, to:h3d.mat.Texture):Bool {
 		if( from == to || from.t == null || from.format != to.format || from.width != to.width
 			|| from.height != to.height || from.layerCount != to.layerCount || from.mipLevels != to.mipLevels
@@ -3125,6 +3162,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		flushTransitions();
 		frame.commandList.copyResource(toTexture.res, fromTexture.res);
 		toTexture.uploadedMips = fromTexture.uploadedMips?.copy();
+		to.arrayBatchRevision++;
 		to.flags.set(WasCleared);
 		for( t in currentRenderTargets )
 			if( t == to || t == from ) {
@@ -3507,7 +3545,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 					final tableHeapGeneration = heapCount;
 					table.heapGeneration = -1;
 					table.srv = frame.srvHeap.alloc(shader.texturesCount);
-					table.samplers = frame.samplerHeap.alloc(regs.texturesCount);
+					if( regs.texturesCount > 1 )
+						table.samplers = frame.samplerHeap.alloc(regs.texturesCount);
 					var cacheable = true;
 					var textureIndex = 0;
 					var uavIndex = regs.texturesCount;
@@ -3580,7 +3619,18 @@ class DX12Driver extends h3d.impl.driver.Driver {
 						default:
 							transitionShaderTexture(t, false);
 							createTexView(t, table.srv.offset(textureIndex * frame.srvHeap.stride));
-							createSampler(t, table.samplers.offset(textureIndex * frame.samplerHeap.stride));
+							if( regs.texturesCount == 1 ) {
+								final bits = getSamplerBits(t);
+								var sampler = singleSamplerTables.get(bits);
+								if( sampler == null ) {
+									sampler = frame.samplerHeap.alloc(1);
+									createSampler(t, sampler);
+									singleSamplerTables.set(bits, sampler);
+								}
+								table.samplers = sampler;
+							} else {
+								createSampler(t, table.samplers.offset(textureIndex * frame.samplerHeap.stride));
+							}
 							textureIndex++;
 						}
 						final texture:TextureData = t.t;
@@ -4114,20 +4164,33 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		}
 	}
 
-	function flushHeaps(requiredSrv = 0, requiredSamplers = 0) {
+	function flushHeaps(requiredSrv = 0, requiredSamplers = 0, replaceSamplerHeap = false) {
 		if( bindlessSamplerHeap.size + requiredSamplers > 2048 )
 			throw new h3d.impl.DescriptorAllocationError("D3D12 sampler descriptor capacity exhausted", true);
 
 		frame.srvHeapCache.checkSize(bindlessSrvHeap.size + hxd.Math.imax(INITIAL_SRV_COUNT, requiredSrv + 2), frame.toRelease);
-		frame.samplerHeapCache.checkSize(hxd.Math.imin(bindlessSamplerHeap.size +
-			hxd.Math.imax(INITIAL_SAMPLER_COUNT, requiredSamplers), 2048), frame.toRelease);
-		var srv = frame.srvHeapCache.next();
-		var sampler = try frame.samplerHeapCache.next() catch( error : Dynamic ) {
-			frame.srvHeapCache.releaseUnused();
-			throw error;
-		};
+		final srv = frame.srvHeapCache.next();
+		// resource heap rollover keeps existing sampler tables valid
+		if( replaceSamplerHeap ) {
+			try {
+				frame.samplerHeapCache.checkSize(hxd.Math.imin(bindlessSamplerHeap.size +
+					hxd.Math.imax(INITIAL_SAMPLER_COUNT, requiredSamplers), 2048), frame.toRelease);
+				frame.samplerHeap = frame.samplerHeapCache.next();
+			} catch( error : Dynamic ) {
+				frame.srvHeapCache.releaseUnused();
+				throw error;
+			}
+			singleSamplerTables.clear();
+			if( !bindlessSamplerHeap.isEmpty() )
+				copyDescriptorsSimple(bindlessSamplerHeap.size, frame.samplerHeap.address.value, bindlessSamplerHeap.address.value, SAMPLER);
+
+			@:privateAccess frame.samplerHeap.cursor = bindlessSamplerHeap.size;
+			#if dx12_descriptor_profile
+			frame.samplerHeap.peakUsage = hxd.Math.imax(frame.samplerHeap.peakUsage, bindlessSamplerHeap.size);
+			#end
+		}
+
 		frame.srvHeap = srv;
-		frame.samplerHeap = sampler;
 		paramsGeneration++;
 		heapCount++;
 		var arr = tmp.descriptors2;
@@ -4139,14 +4202,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		if ( !bindlessSrvHeap.isEmpty() )
 			copyDescriptorsSimple( bindlessSrvHeap.size, frame.srvHeap.address.value, bindlessSrvHeap.address.value, CBV_SRV_UAV );
-		if ( !bindlessSamplerHeap.isEmpty() )
-			copyDescriptorsSimple( bindlessSamplerHeap.size, frame.samplerHeap.address.value, bindlessSamplerHeap.address.value, SAMPLER );
-
 		@:privateAccess frame.srvHeap.cursor = bindlessSrvHeap.size;
-		@:privateAccess frame.samplerHeap.cursor = bindlessSamplerHeap.size;
 		#if dx12_descriptor_profile
 		frame.srvHeap.peakUsage = hxd.Math.imax(frame.srvHeap.peakUsage, bindlessSrvHeap.size);
-		frame.samplerHeap.peakUsage = hxd.Math.imax(frame.samplerHeap.peakUsage, bindlessSamplerHeap.size);
 		#end
 
 		if ( currentShader != null ) {
@@ -4194,8 +4252,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 				samplers += currentShader.fragmentRegisters.texturesCount;
 			}
 		}
-		if( frame.srvHeap.available < hxd.Math.imax(128, srv) || frame.samplerHeap.available < hxd.Math.imax(64, samplers) )
-			flushHeaps(srv, samplers);
+		final replaceSamplerHeap = frame.samplerHeap.available < hxd.Math.imax(64, samplers);
+		if( frame.srvHeap.available < hxd.Math.imax(128, srv) || replaceSamplerHeap )
+			flushHeaps(srv, samplers, replaceSamplerHeap);
 	}
 
 	function flushFrame( onResize : Bool = false ) {
@@ -4285,6 +4344,65 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		needUAVBarrier = true;
 	}
 
+	override function supportsIndexed2D() return useSM6_6;
+
+	override function getIndexed2DHandle(t:h3d.mat.Texture):h3d.mat.TextureHandle {
+		final texture:TextureData = t.t;
+		if( texture.indexed2DHandles == null ) {
+			texture.indexed2DHandles = [];
+			texture.indexed2DViews = [];
+		}
+
+		var handle = texture.indexed2DHandles.get(t.bits);
+		if( handle == null ) {
+			final samplerBits = getSamplerBits(t);
+			if( bindlessSamplerHeap.available == 0 && !samplerHandles.exists(samplerBits) )
+				return null;
+
+			final samplerIndex = getBindlessSamplerIndex(t, samplerBits);
+			final viewBits = t.bits & (h3d.mat.Texture.__startingMip_mask | h3d.mat.Texture.slice_mask);
+			var viewIndex = texture.indexed2DViews.get(viewBits);
+			if( viewIndex == null ) {
+				viewIndex = allocBindlessTextureView(t);
+				texture.indexed2DViews.set(viewBits, viewIndex);
+				indexed2DResources[viewIndex] = texture;
+			}
+
+			handle = new h3d.mat.TextureHandle(t, haxe.Int64.make(samplerIndex, viewIndex));
+			texture.indexed2DHandles.set(t.bits, handle);
+		}
+
+		markUsed(t);
+		return handle;
+	}
+
+	override function selectIndexed2DHandles(handles:Array<h3d.mat.TextureHandle>) {
+		for( handle in handles ) {
+			final texture = indexed2DResources[handle.handle.low];
+			if( texture.res != null ) transition(texture, PIXEL_SHADER_RESOURCE);
+		}
+	}
+
+	function getBindlessSamplerIndex(t:h3d.mat.Texture, samplerBits:Int):Int {
+		var index = samplerHandles.get(samplerBits);
+		if( index != null ) return index;
+
+		final sampler = getCpuSampler(t);
+		index = bindlessSamplerHeap.allocIndex();
+		samplerHandles.set(samplerBits, index);
+		copyDescriptorsSimple(1, bindlessSamplerHeap.getCpuAddressAt(index), sampler, SAMPLER);
+		copyDescriptorsSimple(1, frame.samplerHeap.getCpuAddressAt(index), sampler, SAMPLER);
+		return index;
+	}
+
+	function allocBindlessTextureView(t:h3d.mat.Texture):Int {
+		final srv = getCpuTexView(t);
+		final index = bindlessSrvHeap.allocIndex();
+		copyDescriptorsSimple(1, bindlessSrvHeap.getCpuAddressAt(index), srv, CBV_SRV_UAV);
+		copyDescriptorsSimple(1, frame.srvHeap.getCpuAddressAt(index), srv, CBV_SRV_UAV);
+		return index;
+	}
+
 	override function getTextureHandle( t : h3d.mat.Texture ) : h3d.mat.TextureHandle {
 		var handle : h3d.mat.TextureHandle = null;
 		if ( t.t == null && t.realloc != null ) {
@@ -4298,19 +4416,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		}
 		handle = handles.get(t.bits);
 		if ( handle == null ) {
-			var samplerBits = getSamplerBits(t);
-			var samplerIndex = samplerHandles.get(samplerBits);
-			if ( samplerIndex == null ) {
-			var sampler = getCpuSampler(t);
-				samplerIndex = bindlessSamplerHeap.allocIndex();
-				samplerHandles.set(samplerBits, samplerIndex);
-				copyDescriptorsSimple(1, bindlessSamplerHeap.getCpuAddressAt(samplerIndex), sampler, SAMPLER);
-				copyDescriptorsSimple(1, frame.samplerHeap.getCpuAddressAt(samplerIndex), sampler, SAMPLER);
-			}
-			var srv = getCpuTexView(t);
-			var srvIndex = bindlessSrvHeap.allocIndex();
-			copyDescriptorsSimple(1, bindlessSrvHeap.getCpuAddressAt(srvIndex), srv, CBV_SRV_UAV);
-			copyDescriptorsSimple(1, frame.srvHeap.getCpuAddressAt(srvIndex), srv, CBV_SRV_UAV);
+			final samplerIndex = getBindlessSamplerIndex(t, getSamplerBits(t));
+			final srvIndex = allocBindlessTextureView(t);
 			handle = new h3d.mat.TextureHandle(t, haxe.Int64.make(samplerIndex, srvIndex));
 			handles.set(t.bits, handle);
 		}

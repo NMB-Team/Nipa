@@ -159,22 +159,20 @@ private class VulkanBindlessTextureSlot {
 	public final texture:h3d.mat.Texture;
 	public final bits:Int;
 	public final index:Int;
-	public var image:VulkanTexture;
-	public var viewKey:String;
+	public final resolved:VulkanBindlessResolvedView;
+	public var indexedHandles:Map<Int, h3d.mat.TextureHandle>;
 
-	public function new(texture:h3d.mat.Texture, bits:Int, index:Int, image:VulkanTexture, viewKey:String) {
+	public function new(texture:h3d.mat.Texture, bits:Int, index:Int, resolved:VulkanBindlessResolvedView) {
 		this.texture = texture;
 		this.bits = bits;
 		this.index = index;
-		this.image = image;
-		this.viewKey = viewKey;
+		this.resolved = resolved;
 	}
 }
 
 private class VulkanBindlessResolvedView {
 	public var image:VulkanTexture;
 	public var view:VkImageView;
-	public var key:String;
 	public var baseMip:Int;
 	public var levelCount:Int;
 	public var baseLayer:Int;
@@ -297,7 +295,7 @@ class VulkanDriver extends Driver {
 	var textureHandles:Map<h3d.mat.Texture, Map<Int, h3d.mat.TextureHandle>> = new Map();
 	var textureImageSlots:Map<h3d.mat.Texture, Map<Int, VulkanBindlessTextureSlot>> = new Map();
 	var bindlessTextureSlots:Array<VulkanBindlessTextureSlot> = [];
-	final bindlessResolvedView = new VulkanBindlessResolvedView();
+	var indexed2DSlots:Map<h3d.mat.Texture, Map<Int, VulkanBindlessTextureSlot>> = [];
 	var samplerHandles:Map<String, Int> = new Map();
 	var bufferHandles:Map<h3d.Buffer, h3d.BufferHandle> = new Map();
 	var liveBuffers : Array<VulkanBuffer> = [];
@@ -684,12 +682,22 @@ class VulkanDriver extends Driver {
 		return allocator.usedBytes < before;
 	}
 
+	#if nipa_measure_instance_uploads
+	var frameFenceWaitSeconds = 0.;
+	#end
+
 	function beginFrame() : Bool {
 		if( !swapchainReady || disposed )
 			return false;
 		var frame = frames[currentFrameIndex];
+		#if nipa_measure_instance_uploads
+		var waitStart = haxe.Timer.stamp();
+		#end
 		if( ctx.waitForFence(frame.fence, -1) != 0 )
 			throw VulkanRuntime.error("Failed to wait for Vulkan frame fence");
+		#if nipa_measure_instance_uploads
+		frameFenceWaitSeconds += haxe.Timer.stamp() - waitStart;
+		#end
 		if( frame.submissionSerial > completedSubmissionSerial )
 			completedSubmissionSerial = frame.submissionSerial;
 		queryManager.completeFrame(currentFrameIndex);
@@ -715,8 +723,16 @@ class VulkanDriver extends Driver {
 		frame.imageAvailableConsumed = false;
 		recreatePending = acquireStatus == Suboptimal;
 		var img = outImages[currentImageIndex];
-		if( img.fence != null && img.fence != frame.fence && ctx.waitForFence(img.fence, -1) != 0 )
-			throw VulkanRuntime.error("Failed to wait for Vulkan swapchain image fence");
+		if( img.fence != null && img.fence != frame.fence ) {
+			#if nipa_measure_instance_uploads
+			waitStart = haxe.Timer.stamp();
+			#end
+			if( ctx.waitForFence(img.fence, -1) != 0 )
+				throw VulkanRuntime.error("Failed to wait for Vulkan swapchain image fence");
+			#if nipa_measure_instance_uploads
+			frameFenceWaitSeconds += haxe.Timer.stamp() - waitStart;
+			#end
+		}
 		img.fence = frame.fence;
 		if( ctx.resetFence(frame.fence) != 0 )
 			throw VulkanRuntime.error("Failed to reset Vulkan frame fence");
@@ -2031,6 +2047,12 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		if( t.t == null )
 			return;
 		final texture:VulkanTexture = t.t;
+		final indexedSlots = indexed2DSlots.get(t);
+		if( indexedSlots != null ) {
+			indexed2DSlots.remove(t);
+			for( slot in indexedSlots ) retireBindlessTextureSlot(slot, texture.lastSubmission);
+		}
+
 		if( t.realloc == null ) {
 			final handles = textureHandles.get(t);
 			if( handles != null )
@@ -2039,15 +2061,7 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			textureHandles.remove(t);
 			final slots = textureImageSlots.get(t);
 			if( slots != null )
-				for( slot in slots ) {
-					final release = () -> {
-						if( bindlessDescriptors != null )
-							bindlessDescriptors.releaseImage(slot.index);
-						if( slot.index < bindlessTextureSlots.length )
-							bindlessTextureSlots[slot.index] = null;
-					};
-					if( texture.lastSubmission <= completedSubmissionSerial ) release() else deferredDestroy.retire(texture.lastSubmission, release);
-				}
+				for( slot in slots ) retireBindlessTextureSlot(slot, texture.lastSubmission);
 			textureImageSlots.remove(t);
 		} else {
 			final slots = textureImageSlots.get(t);
@@ -2057,6 +2071,14 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		}
 		destroyTextureResource(texture);
 		t.t = null;
+	}
+
+	function retireBindlessTextureSlot(slot:VulkanBindlessTextureSlot, submission:Int) {
+		final release = () -> {
+			if( bindlessDescriptors != null ) bindlessDescriptors.releaseImage(slot.index);
+			bindlessTextureSlots[slot.index] = null;
+		};
+		if( submission <= completedSubmissionSerial ) release() else deferredDestroy.retire(submission, release);
 	}
 
 	function destroyTextureResource(texture:VulkanTexture, immediate = false) {
@@ -2144,6 +2166,7 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			throw 'Texture format ${t.format} does not support automatic Vulkan mipmap generation';
 		}
 		texture.lastSubmission = currentSubmissionSerial;
+		@:privateAccess t.arrayBatchRevision++;
 		@:privateAccess t.lastFrame = hxd.Timer.frameCount;
 	}
 
@@ -2318,6 +2341,7 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		suspendRendering();
 		uploadManager.uploadImage(command, texture, mipLevel, layer, (uploadPixels.bytes:hl.Bytes), uploadPixels.offset, expectedSize, uploadPixels.width, uploadPixels.height, 1, x, y);
 		texture.markUpload(mipLevel, layer, x == 0 && y == 0 && uploadPixels.width == mipWidth && uploadPixels.height == mipHeight);
+		@:privateAccess t.arrayBatchRevision++;
 		if (uploadPixels != pixels)
 			uploadPixels.dispose();
 		texture.lastSubmission = currentSubmissionSerial;
@@ -2706,6 +2730,17 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 	override function uploadBufferData( v : h3d.Buffer, startVertex : Int, vertexCount : Int, buf : hxd.FloatBuffer, bufPos : Int ) {
 		var vbuf:VulkanBuffer = @:privateAccess v.vbuf;
 		updateBuffer(vbuf, hl.Bytes.getArray(buf.getNative()).offset(bufPos<<2), Std.int(startVertex * vbuf.stride), Std.int(vertexCount * vbuf.stride));
+	}
+
+	@:allow(h2d.SpriteBatch)
+	function uploadQuadInstanceRanges(buffer:h3d.Buffer, data:hxd.FloatBuffer, ranges:Array<Int>) {
+		if( !frameStarted )
+			throw "Vulkan buffer uploads require an active frame";
+
+		suspendRendering();
+		var resource:VulkanBuffer = buffer.vbuf;
+		uploadManager.uploadBufferRanges(command, resource, hl.Bytes.getArray(data.getNative()), ranges, buffer.format.strideBytes);
+		resource.lastSubmission = currentSubmissionSerial;
 	}
 
 	override function uploadBufferBytes( v : h3d.Buffer, startVertex : Int, vertexCount : Int, buf : haxe.io.Bytes, bufPos : Int ) {
@@ -3757,7 +3792,7 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		return @:privateAccess texture.bits & (h3d.mat.Texture.__startingMip_mask | h3d.mat.Texture.slice_mask);
 	}
 
-	function bindlessTextureView(texture:h3d.mat.Texture, image:VulkanTexture):VulkanBindlessResolvedView {
+	function bindlessTextureView(texture:h3d.mat.Texture, image:VulkanTexture, view:VulkanBindlessResolvedView) {
 		final baseMip = texture.startingMip;
 		if( baseMip < 0 || baseMip >= image.mipCount )
 			throw 'Texture ${texture.id} starting mip $baseMip is outside 0...${image.mipCount - 1}';
@@ -3767,14 +3802,12 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		if( baseLayer < 0 || baseLayer + layerCount > image.layerCount )
 			throw 'Texture ${texture.id} view layers [$baseLayer, ${baseLayer + layerCount}) exceed ${image.layerCount}';
 		final resolved = getTextureView(texture, image, baseMip, levelCount, baseLayer, layerCount);
-		bindlessResolvedView.image = image;
-		bindlessResolvedView.view = resolved.view;
-		bindlessResolvedView.key = resolved.key;
-		bindlessResolvedView.baseMip = baseMip;
-		bindlessResolvedView.levelCount = levelCount;
-		bindlessResolvedView.baseLayer = baseLayer;
-		bindlessResolvedView.layerCount = layerCount;
-		return bindlessResolvedView;
+		view.image = image;
+		view.view = resolved.view;
+		view.baseMip = baseMip;
+		view.levelCount = levelCount;
+		view.baseLayer = baseLayer;
+		view.layerCount = layerCount;
 	}
 
 	function refreshBindlessTextureSlot(slot:VulkanBindlessTextureSlot):VulkanBindlessResolvedView {
@@ -3782,12 +3815,14 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		final image:VulkanTexture = texture.t;
 		if( image == null || image.disposed )
 			throw 'Vulkan bindless texture ${texture.id} is not allocated';
+		final resolved = slot.resolved;
+		if( resolved.image == image ) return resolved;
+
 		final previousBits = @:privateAccess texture.bits;
 		if( previousBits != slot.bits )
 			@:privateAccess texture.loadBits(slot.bits);
-		var resolved:VulkanBindlessResolvedView;
 		try {
-			resolved = bindlessTextureView(texture, image);
+			bindlessTextureView(texture, image, resolved);
 		} catch( error:Dynamic ) {
 			if( previousBits != slot.bits )
 				@:privateAccess texture.loadBits(previousBits);
@@ -3795,12 +3830,88 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		}
 		if( previousBits != slot.bits )
 			@:privateAccess texture.loadBits(previousBits);
-		if( slot.image != image || slot.viewKey != resolved.key ) {
-			bindlessDescriptors.updateImage(slot.index, resolved.view, VkImageLayout.SHADER_READ_ONLY_OPTIMAL);
-			slot.image = image;
-			slot.viewKey = resolved.key;
-		}
+		bindlessDescriptors.updateImage(slot.index, resolved.view, VkImageLayout.SHADER_READ_ONLY_OPTIMAL);
 		return resolved;
+	}
+
+	override function textureArrayBatchLimit() return limits.maxImageArrayLayers;
+
+	override function supportsArrayBatchFormat(format:h3d.mat.Data.TextureFormat) {
+		if( !format.match(RGBA | BGRA) ) return false;
+		final required = (cast VkFormatFeature.BLIT_SRC : Int) | (cast VkFormatFeature.BLIT_DST : Int);
+		final properties = getFormatProperties(VulkanTextureFormat.resolve(format).format);
+		return (properties.optimalTilingFeatures & required) == required;
+	}
+
+	override function copyTextureToArrayLayer(from:h3d.mat.Texture, to:h3d.mat.TextureArray, layer:Int) {
+		final source:VulkanTexture = from.t;
+		final target:VulkanTexture = to.t;
+		suspendRendering();
+
+		final region = new VkImageBlitRegion();
+		region.aspectMask.set(COLOR);
+		region.srcLayerCount = 1;
+		region.dstLayerCount = 1;
+		region.dstBaseArrayLayer = layer;
+		region.srcZ1 = region.dstZ1 = 1;
+		for( mip in 0...from.mipLevels ) {
+			VulkanResourceState.transitionImage(command, source, mip, 0, TransferSource);
+			VulkanResourceState.transitionImage(command, target, mip, layer, TransferDestination);
+			region.srcMipLevel = region.dstMipLevel = mip;
+			region.srcX1 = region.dstX1 = hxd.Math.imax(1, from.width >> mip);
+			region.srcY1 = region.dstY1 = hxd.Math.imax(1, from.height >> mip);
+			command.blitImage2(source.image, TRANSFER_SRC_OPTIMAL, target.image, TRANSFER_DST_OPTIMAL, VkFilter.NEAREST, 1, makeRef(region));
+			target.markUpload(mip, layer, true);
+		}
+
+		source.lastSubmission = target.lastSubmission = currentSubmissionSerial;
+		to.flags.set(WasCleared);
+	}
+
+	override function supportsIndexed2D() return bindlessDescriptors != null;
+
+	override function getIndexed2DHandle(texture:h3d.mat.Texture):h3d.mat.TextureHandle {
+		final bits = @:privateAccess texture.bits;
+		final viewBits = bindlessTextureBits(texture);
+		var slots = indexed2DSlots.get(texture);
+		var slot = slots == null ? null : slots.get(viewBits);
+		final image:VulkanTexture = texture.t;
+		if( slot != null ) {
+			final cached = slot.indexedHandles.get(bits);
+			if( cached != null ) {
+				image.lastSubmission = currentSubmissionSerial;
+				return cached;
+			}
+		} else if( bindlessDescriptors.imageCount() >= bindlessDescriptors.imageCapacity ) {
+			return null;
+		}
+
+		final sampler = samplerCache.get(texture, image.filterable);
+		var samplerIndex = samplerHandles.get(sampler.key);
+		if( samplerIndex == null ) {
+			if( bindlessDescriptors.samplerCount() >= bindlessDescriptors.samplerCapacity ) return null;
+			samplerIndex = bindlessDescriptors.allocateSampler(sampler.sampler);
+			samplerHandles.set(sampler.key, samplerIndex);
+		}
+
+		if( slot == null ) {
+			final resolved = new VulkanBindlessResolvedView();
+			bindlessTextureView(texture, image, resolved);
+			final index = bindlessDescriptors.allocateImage(resolved.view, VkImageLayout.SHADER_READ_ONLY_OPTIMAL);
+			slot = new VulkanBindlessTextureSlot(texture, viewBits, index, resolved);
+			slot.indexedHandles = [];
+			if( slots == null ) {
+				slots = [];
+				indexed2DSlots.set(texture, slots);
+			}
+			slots.set(viewBits, slot);
+			bindlessTextureSlots[index] = slot;
+		}
+
+		final handle = @:privateAccess new h3d.mat.TextureHandle(texture, haxe.Int64.make(samplerIndex, slot.index));
+		slot.indexedHandles.set(bits, handle);
+		image.lastSubmission = currentSubmissionSerial;
+		return handle;
 	}
 
 	override function getTextureHandle(texture:h3d.mat.Texture):h3d.mat.TextureHandle {
@@ -3836,9 +3947,10 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		}
 		var imageSlot = imageSlots.get(viewBits);
 		if( imageSlot == null ) {
-			final resolved = bindlessTextureView(texture, image);
+			final resolved = new VulkanBindlessResolvedView();
+			bindlessTextureView(texture, image, resolved);
 			final imageIndex = bindlessDescriptors.allocateImage(resolved.view, VkImageLayout.SHADER_READ_ONLY_OPTIMAL);
-			imageSlot = new VulkanBindlessTextureSlot(texture, viewBits, imageIndex, image, resolved.key);
+			imageSlot = new VulkanBindlessTextureSlot(texture, viewBits, imageIndex, resolved);
 			imageSlots.set(viewBits, imageSlot);
 			if( imageIndex >= bindlessTextureSlots.length )
 				bindlessTextureSlots.resize(imageIndex + 1);
@@ -3885,7 +3997,10 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		final slot = index < 0 || index >= bindlessTextureSlots.length ? null : bindlessTextureSlots[index];
 		if( slot == null || slot.texture != texture || slot.index != index )
 			throw 'Vulkan bindless texture handle index $index is stale';
-		final resolved = refreshBindlessTextureSlot(slot);
+		useBindlessTexture(texture, refreshBindlessTextureSlot(slot), compute);
+	}
+
+	function useBindlessTexture(texture:h3d.mat.Texture, resolved:VulkanBindlessResolvedView, compute:Bool) {
 		if( !compute && currentTargetSet != null ) {
 			for( attachment in currentTargetSet.colors )
 				if( attachment.overlaps(resolved.image, resolved.baseMip, resolved.levelCount, resolved.baseLayer, resolved.layerCount) )
@@ -3904,6 +4019,13 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 				}
 		resolved.image.lastSubmission = currentSubmissionSerial;
 		@:privateAccess texture.lastFrame = hxd.Timer.frameCount;
+	}
+
+	override function selectIndexed2DHandles(handles:Array<h3d.mat.TextureHandle>) {
+		for( handle in handles ) {
+			final slot = bindlessTextureSlots[handle.handle.low];
+			useBindlessTexture(slot.texture, slot.resolved, false);
+		}
 	}
 
 	override function selectTextureHandles(handles:Array<h3d.mat.TextureHandle>) {

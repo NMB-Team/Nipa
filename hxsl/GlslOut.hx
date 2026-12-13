@@ -98,6 +98,9 @@ class GlslOut {
 	var allNames : Map<String, Int>;
 	var outIndexes : Map<Int, Int>;
 	var isCompute : Bool;
+	public var supportsNativeBindless = false;
+	var lowerNativeBindless = false;
+	var lowerBindlessSamplers = false;
 	var bindlessSamplers : Map<String, BindlessResolvedResource>;
 	var bindlessBuffers : Map<String, BindlessResolvedResource>;
 	var highpUniforms : Bool;
@@ -353,6 +356,8 @@ class GlslOut {
 				return "textureCube";
 			default:
 			}
+		case TextureGrad:
+			return "textureGrad";
 		case TextureLod:
 			switch( args[0].t ) {
 			case TSampler(T2D,_), TChannel(_) if( isES2 ):
@@ -479,7 +484,7 @@ class GlslOut {
 			add("}");
 		case TBinop(op, e1, e2):
 			switch( [op, e1.t, e2.t] ) {
-			case [OpAssign, TSampler(_), _] if( isVulkan && vulkanLayout != null && vulkanLayout.bindless != null ):
+			case [OpAssign, TSampler(_), _] if( lowerBindlessSamplers ):
 				addValue(bindlessSamplerHandle(e1), tabs);
 				add(" = ");
 				addValue(bindlessSamplerHandle(e2), tabs);
@@ -544,7 +549,7 @@ class GlslOut {
 		case TVarDecl(v, init):
 			locals.set(v.id, v);
 			if( init != null ) {
-				if( isVulkan && bindlessSamplers.exists('v${v.id}') ) {
+				if( lowerBindlessSamplers && bindlessSamplers.exists('v${v.id}') ) {
 					addValue(bindlessSamplers.get('v${v.id}').handle, tabs);
 					add(" = ");
 					addValue(bindlessSamplerHandle(init), tabs);
@@ -558,7 +563,7 @@ class GlslOut {
 			}
 		case TCall( { e : TGlobal(SetLayout) }, _):
 			// nothing
-		case TCall({ e : TGlobal(ResolveSampler) }, [handle, target]) if( isVulkan && vulkanLayout != null && vulkanLayout.bindless != null ):
+		case TCall({ e : TGlobal(ResolveSampler) }, [handle, target]) if( lowerBindlessSamplers ):
 			addValue(bindlessSamplerHandle(target), tabs);
 			add(" = ");
 			addValue(handle, tabs);
@@ -954,7 +959,6 @@ class GlslOut {
 	}
 
 	function addResolvedBindlessSampler(resource:BindlessResolvedResource, tabs:String) {
-		final bindless = vulkanLayout.bindless;
 		final names = switch( resource.type ) {
 		case TSampler(T1D, false): {texture: "texture1D", sampler: "sampler1D", suffix: "1D"};
 		case TSampler(T1D, true): {texture: "texture1DArray", sampler: "sampler1DArray", suffix: "1DArray"};
@@ -965,6 +969,16 @@ class GlslOut {
 		case TSampler(TCube, true): {texture: "textureCubeArray", sampler: "samplerCubeArray", suffix: "CubeArray"};
 		default: throw 'Unsupported Vulkan bindless sampler type ${resource.type}';
 		}
+		if( lowerNativeBindless ) {
+			decl("#extension GL_ARB_bindless_texture : require");
+			decl("#extension GL_NV_gpu_shader5 : require");
+			add('${names.sampler}(uvec2(');
+			addValue(resource.handle, tabs);
+			add("))");
+			return;
+		}
+
+		final bindless = vulkanLayout.bindless;
 		decl("#extension GL_EXT_nonuniform_qualifier : require");
 		decl('layout(set=${bindless.set}, binding=${bindless.imageBinding}) uniform ${names.texture} _bindlessImages${names.suffix}[${bindless.imageCapacity}];');
 		decl('layout(set=${bindless.set}, binding=${bindless.samplerBinding}) uniform sampler _bindlessSamplers[${bindless.samplerCapacity}];');
@@ -1118,13 +1132,15 @@ class GlslOut {
 		if( s.funs.length != 1 ) throw "assert";
 		var f = s.funs[0];
 
-		if( isVulkan && vulkanLayout != null && vulkanLayout.bindless != null ) {
+		lowerNativeBindless = supportsNativeBindless && !isVulkan && foundGlobals.exists(ResolveSampler);
+		lowerBindlessSamplers = lowerNativeBindless || (isVulkan && vulkanLayout != null && vulkanLayout.bindless != null);
+		if( lowerBindlessSamplers ) {
 			var handleCount = 0;
 
 			function register(target:TExpr) {
 				final key = bindlessTargetKey(target);
 				if( key == null )
-					throw "Vulkan sampler target is not a stable shader variable";
+					throw "Bindless sampler target is not a stable shader variable";
 				if( bindlessSamplers.exists(key) )
 					return;
 

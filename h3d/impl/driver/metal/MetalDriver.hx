@@ -52,6 +52,13 @@ private class CompiledMetalShader {
 }
 
 
+private typedef IndexedMetalTexture = {
+	var texture:MetalHandle;
+	var sampler:MetalHandle;
+	var version:haxe.Int64;
+	var encoder:Int;
+}
+
 class MetalDriver extends Driver {
 
 	var window : hxd.Window;
@@ -135,6 +142,17 @@ class MetalDriver extends Driver {
 
 	// Sampler state cache (similar to DirectX driver)
 	var samplerStates : Map<Int, MetalHandle>;  // bits -> MTLSamplerState
+	var indexed2DSupported = false;
+	var textureArgumentTable:MetalHandle;
+	var textureArgumentEncoder:MetalHandle;
+	var textureArgumentEncoderId = 0;
+	var indexed2DVersion:haxe.Int64 = 0;
+	var indexed2DSamplers:Map<Int, Int> = [];
+	var indexed2DSlots:Array<IndexedMetalTexture> = [];
+	var indexed2DFree:Array<Int> = [];
+	var indexed2DHandles:Map<h3d.mat.Texture, Map<Int, h3d.mat.TextureHandle>> = [];
+	var indexed2DPending:Array<Int> = [];
+	var indexed2DPendingTextures:Array<MetalHandle> = [];
 
 	// Dummy white texture for shaders that expect a texture but don't use one
 	var dummyWhiteTexture : MetalHandle = null;
@@ -164,6 +182,8 @@ class MetalDriver extends Driver {
 		if (!MetalNative.is_initialized()) {
 			throw "Metal device not available";
 		}
+
+		indexed2DSupported = MetalNative.supports_texture_arguments();
 
 		// Create 1x1 white texture for solid color rendering
 		createDummyWhiteTexture();
@@ -291,6 +311,7 @@ class MetalDriver extends Driver {
 	}
 
 	function closeEncoder(discardDepth = false) {
+		textureArgumentEncoder = null;
 		if (currentRenderEncoder != null) {
 			MetalNative.end_encoding(currentRenderEncoder, discardDepth);
 			currentRenderEncoder = null;
@@ -362,6 +383,16 @@ class MetalDriver extends Driver {
 			MetalNative.commit_offscreen(currentCommandBuffer, false);
 		currentCommandBuffer = null;
 		renderedToBackbuffer = false;
+		textureArgumentTable = null;
+		for (index in indexed2DPending) {
+			indexed2DSlots[index] = null;
+			indexed2DFree.push(index);
+		}
+		indexed2DPending.resize(0);
+
+		for (texture in indexed2DPendingTextures)
+			MetalNative.dispose_texture(texture);
+		indexed2DPendingTextures.resize(0);
 	}
 
 	override function clear(?color:h3d.Vector4, ?depth:Float, ?stencil:Int) {
@@ -454,9 +485,105 @@ class MetalDriver extends Driver {
 		initializedSubresources.remove(t);
 		if (t.t != null) {
 			var metalTexture:MetalHandle = t.t;
-			MetalNative.dispose_texture(metalTexture);
+			final handles = indexed2DHandles.get(t);
+			if (handles != null) {
+				indexed2DHandles.remove(t);
+				if (currentCommandBuffer == null) {
+					for (handle in handles) {
+						indexed2DSlots[handle.handle.low] = null;
+						indexed2DFree.push(handle.handle.low);
+					}
+					MetalNative.dispose_texture(metalTexture);
+				} else {
+					for (handle in handles) indexed2DPending.push(handle.handle.low);
+					indexed2DPendingTextures.push(metalTexture);
+				}
+			} else {
+				MetalNative.dispose_texture(metalTexture);
+			}
 			t.t = null;
 		}
+	}
+
+	override function supportsIndexed2D() return indexed2DSupported;
+
+	@:access(h3d.mat.Texture)
+	override function getIndexed2DHandle(texture:h3d.mat.Texture):h3d.mat.TextureHandle {
+		if (currentCommandBuffer == null || texture.startingMip != 0 || texture.residentMip != 0) return null;
+
+		if (textureArgumentTable == null) {
+			textureArgumentTable = MetalNative.acquire_texture_arguments(currentCommandBuffer);
+			if (textureArgumentTable == null) return null;
+		}
+
+		final samplerBits = getSamplerBits(texture);
+		var handles = indexed2DHandles.get(texture);
+		final cached = handles == null ? null : handles.get(samplerBits);
+		if (cached != null) {
+			texture.lastFrame = frame;
+			return cached;
+		}
+
+		if (indexed2DFree.length == 0 && indexed2DSlots.length >= 4096) return null;
+
+		var samplerIndex = indexed2DSamplers.get(samplerBits);
+		final sampler = getSamplerState(samplerBits);
+		if (sampler == null) return null;
+		if (samplerIndex == null) {
+			samplerIndex = Lambda.count(indexed2DSamplers);
+			if (samplerIndex >= 32) return null;
+			indexed2DSamplers.set(samplerBits, samplerIndex);
+		}
+
+		final imageIndex = indexed2DFree.length == 0 ? indexed2DSlots.length : indexed2DFree.pop();
+		final handle = @:privateAccess new h3d.mat.TextureHandle(texture, haxe.Int64.make(samplerIndex, imageIndex));
+		indexed2DSlots[imageIndex] = {texture: texture.t, sampler: sampler, version: ++indexed2DVersion, encoder: -1};
+		if (handles == null) {
+			handles = [];
+			indexed2DHandles.set(texture, handles);
+		}
+		handles.set(samplerBits, handle);
+		texture.lastFrame = frame;
+		return handle;
+	}
+
+	override function selectIndexed2DHandles(handles:Array<h3d.mat.TextureHandle>) {
+		if (!ensureRenderTarget()) return;
+		if (textureArgumentTable == null) {
+			textureArgumentTable = MetalNative.acquire_texture_arguments(currentCommandBuffer);
+			if (textureArgumentTable == null) throw "Failed to allocate Metal texture arguments";
+		}
+		if (textureArgumentEncoder != currentRenderEncoder) {
+			MetalNative.bind_texture_arguments(currentRenderEncoder, textureArgumentTable);
+			textureArgumentEncoder = currentRenderEncoder;
+			textureArgumentEncoderId++;
+		}
+
+		for (handle in handles) {
+			final slot = indexed2DSlots[handle.handle.low];
+			if (slot.encoder == textureArgumentEncoderId) continue;
+
+			MetalNative.use_texture_argument(currentRenderEncoder, textureArgumentTable,
+				slot.texture, slot.sampler, handle.handle.low, handle.handle.high, slot.version);
+			slot.encoder = textureArgumentEncoderId;
+		}
+	}
+
+	inline function getSamplerBits(texture:h3d.mat.Texture) {
+		return Type.enumIndex(texture.mipMap) | (Type.enumIndex(texture.filter) << 3) | (Type.enumIndex(texture.wrap) << 6);
+	}
+
+	function getSamplerState(bits:Int) {
+		var sampler = samplerStates.get(bits);
+		if (sampler == null) {
+			final mip = bits & 7;
+			final filter = (bits >> 3) & 7;
+			final wrap = bits >> 6;
+			final linear = filter == 0 ? 0 : 1;
+			sampler = MetalNative.create_sampler_state(linear, linear, mip, wrap, wrap);
+			if (sampler != null) samplerStates.set(bits, sampler);
+		}
+		return sampler;
 	}
 
 	override function generateMipMaps(texture:h3d.mat.Texture) {
@@ -1292,28 +1419,7 @@ class MetalDriver extends Driver {
 								var metalTexture:MetalHandle = t.t;
 								bindFragmentTexture(i, metalTexture);
 
-								// Create or get cached sampler state based on texture settings
-								var mip = Type.enumIndex(t.mipMap);
-								var filter = Type.enumIndex(t.filter);
-								var wrap = Type.enumIndex(t.wrap);
-								var bits = mip | (filter << 3) | (wrap << 6);
-
-								var samplerState = samplerStates.get(bits);
-								if (samplerState == null) {
-									// Map Heaps filter/mip/wrap to Metal sampler parameters
-									// filter: 0=Nearest, 1=Linear
-									var minFilter = (filter == 0) ? 0 : 1;  // Nearest : Linear
-									var magFilter = (filter == 0) ? 0 : 1;  // Nearest : Linear
-
-									// mipMap: 0=None, 1=Nearest, 2=Linear
-									var mipFilter = mip;  // Direct mapping
-
-									samplerState = MetalNative.create_sampler_state(minFilter, magFilter, mipFilter, wrap, wrap);
-									if (samplerState != null) {
-										samplerStates.set(bits, samplerState);
-									}
-								}
-
+								var samplerState = getSamplerState(getSamplerBits(t));
 								if (samplerState != null && boundSamplers[i] != samplerState) {
 									MetalNative.set_fragment_sampler(currentRenderEncoder, samplerState, i);
 									boundSamplers[i] = samplerState;
@@ -1419,6 +1525,7 @@ class MetalDriver extends Driver {
 		if (resumeCommands) {
 			MetalNative.commit_offscreen(currentCommandBuffer, renderedToBackbuffer);
 			currentCommandBuffer = null;
+			textureArgumentTable = null;
 		}
 
 		var metalTexture:MetalHandle = tex.t;

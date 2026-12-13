@@ -602,6 +602,10 @@ private class TileGroupBlock {
 		state.add(4);
 	}
 
+	public function drawTextured(ctx:RenderContext, obj:Drawable, start:Int, end:Int) {
+		return @:privateAccess state.drawTexturedInstances(ctx, obj, mode, records, null, start, end);
+	}
+
 	public function draw(ctx:RenderContext, start:Int, end:Int, stream:QuadInstances) {
 		var count = state.totalCount >> 2;
 		if( stream != null ) {
@@ -648,6 +652,7 @@ private class TileGroupBlock {
 	}
 
 	public function dispose() {
+		state.disposeIndexed();
 		if( buffer != null ) buffer.dispose();
 		if( instanceBuffer != null ) instanceBuffer.dispose();
 		buffer = instanceBuffer = null;
@@ -661,9 +666,7 @@ private class TileGroupBlock {
 	To add new geometry it's mandatory to call `TileGroup.invalidate`. In case existing geometry has to be modified -
 	entire group have to be cleared with `TileGroup.clear` and repopulated from ground up.
 
-	Usage note: While TileGroup allows for multiple unique textures, each texture swap causes a new drawcall,
-	and due to that it's recommended to minimize the amount of used textures per TileGroup instance,
-	ideally limiting to only one texture.
+	Tiles are rendered in insertion order. Compatible textures can share a draw call within a visible block.
 **/
 class TileGroup extends Drawable {
 
@@ -862,6 +865,7 @@ class TileGroup extends Drawable {
 
 		var activeMode = -1;
 		var canInstance = ctx.onBeginDraw == null && ctx.supportsInstances(obj);
+		var canBatchTextures = canInstance && ctx.canBatchTextures();
 		for( index in (min >> BLOCK_SHIFT)...(((max - 1) >> BLOCK_SHIFT) + 1) ) {
 			var block = blocks[index];
 			if( cull && (block.xMax < drawViewport.xMin || block.xMin > drawViewport.xMax
@@ -872,6 +876,14 @@ class TileGroup extends Drawable {
 			var start = hxd.Math.imax(0, min - offset);
 			var end = hxd.Math.imin(TILES_PER_BLOCK, max - offset);
 			var mode = canInstance && end - start >= QuadInstances.MIN_BATCH_SIZE ? block.mode : 0;
+			final texturedMode = mode != 0 && canBatchTextures ? block.drawTextured(ctx, obj, start, end) : 0;
+			if( texturedMode != 0 ) {
+				#if sceneprof if( activeMode < 0 ) h3d.impl.SceneProf.mark(this); #end
+				if( committedCount < 0 ) committedCount = tileCount;
+				activeMode = texturedMode;
+				continue;
+			}
+
 			if( activeMode != mode ) {
 				if( !ctx.prepareBatch(obj, mode, activeMode < 0) ) return;
 				#if sceneprof if( activeMode < 0 ) h3d.impl.SceneProf.mark(this); #end

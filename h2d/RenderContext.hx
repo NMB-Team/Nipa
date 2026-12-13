@@ -93,6 +93,8 @@ class RenderContext extends h3d.impl.RenderContext {
 	var quadInstances : QuadInstances;
 	var instanceScratch = new hxd.FloatBuffer();
 	var instanceMode = 0;
+	var bitmapTextureHandles:Array<h3d.mat.TextureHandle> = [];
+	var bitmapHandleSet:Map<h3d.mat.TextureHandle, Bool> = [];
 	var canInstance : Bool;
 	var bufPos = 0;
 	var uploadBuffer : h3d.Buffer;
@@ -775,6 +777,11 @@ class RenderContext extends h3d.impl.RenderContext {
 		if( bufPos == 0 ) return;
 		beforeDraw();
 		if( instanceMode != 0 ) {
+			if( bitmapTextureHandles.length != 0 ) {
+				engine.driver.selectIndexed2DHandles(bitmapTextureHandles);
+				bitmapTextureHandles.resize(0);
+				bitmapHandleSet.clear();
+			}
 			var count = Std.int(bufPos / stride);
 			quadInstances.upload(engine, buffer, count, instanceMode);
 			quadInstances.draw(engine, instanceMode, 0, count);
@@ -818,10 +825,15 @@ class RenderContext extends h3d.impl.RenderContext {
 		Should be called before performing a new draw call in order to sync shader data and other parameters.
 	**/
 	public function beforeDraw() {
-		if( texture == null ) texture = h3d.mat.Texture.fromColor(0xFF00FF);
-		baseShader.texture = texture;
-		texture.filter = drawSmooth ? Linear : Nearest;
-		texture.wrap = drawWrap ? Repeat : Clamp;
+		if( !QuadInstances.isIndexed(instanceMode) ) {
+			if( texture == null ) texture = h3d.mat.Texture.fromColor(0xFF00FF);
+			if( QuadInstances.isArray(instanceMode) )
+				baseShader.arrayTexture = cast texture;
+			else
+				baseShader.texture = texture;
+			texture.filter = drawSmooth ? Linear : Nearest;
+			texture.wrap = drawWrap ? Repeat : Clamp;
+		}
 		var blend = drawBlend;
 		if( blend != currentBlend ) {
 			currentBlend = blend;
@@ -857,6 +869,46 @@ class RenderContext extends h3d.impl.RenderContext {
 			baseShader.color.set(globalAlpha,globalAlpha,globalAlpha,globalAlpha);
 		} else
 			baseShader.color.set(obj.color.r, obj.color.g, obj.color.b, obj.color.a * globalAlpha);
+	}
+
+	@:allow(h2d.impl.BatchDrawState)
+	inline function supportsIndexedTextures() {
+		#if nipa_disable_indexed_2d
+		return false;
+		#else
+		return inFilter == null && onBeginDraw == null && !runtimeMipMapFilter && engine.driver.supportsIndexed2D();
+		#end
+	}
+
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	inline function canBatchTextures() {
+		#if nipa_disable_indexed_2d
+		return false;
+		#else
+		return inFilter == null && onBeginDraw == null && !runtimeMipMapFilter &&
+			(engine.driver.supportsIndexed2D() || engine.driver.textureArrayBatchLimit() != 0);
+		#end
+	}
+
+	@:allow(h2d.impl.BatchDrawState)
+	@:access(h2d.Drawable)
+	@:access(h3d.mat.Texture)
+	function indexedTextureHandle(obj:Drawable, texture:h3d.mat.Texture) {
+		if( texture == null || texture.t == null || texture.isDepth() ||
+			texture.flags.has(Target) || texture.flags.has(Loading) || texture.flags.has(Streamed) ||
+			texture.flags.has(Cube) || texture.flags.has(IsArray) || texture.flags.has(Is3D) )
+			return null;
+
+		final bits = texture.bits;
+		texture.filter = (obj.smooth == null ? defaultSmooth : obj.smooth) ? Linear : Nearest;
+		texture.wrap = obj.tileWrap && (obj.filter == null || inFilter != null) ? Repeat : Clamp;
+		final handle = try engine.driver.getIndexed2DHandle(texture) catch( error:Dynamic ) {
+			texture.loadBits(bits);
+			throw error;
+		}
+		texture.loadBits(bits);
+		return handle;
 	}
 
 	// BatchState render
@@ -1058,9 +1110,14 @@ class RenderContext extends h3d.impl.RenderContext {
 			var mode = canInstance
 				? (obj.matB == 0 && obj.matC == 0 ? QuadInstances.COMPACT : QuadInstances.AFFINE)
 				: 0;
+			final tileTexture = tile.getTexture();
+			final handle = mode != 0 && supportsIndexedTextures() ? indexedTextureHandle(obj, tileTexture) : null;
+			if( handle != null )
+				mode += engine.driver.usesNativeIndexed2DHandles() ? QuadInstances.NATIVE_INDEXED : QuadInstances.INDEXED;
+
 			var limit = mode == 0 ? MAX_BATCH_FLOATS : 4096 * QuadInstances.format(mode).stride;
 			if( bufPos == limit ) flush();
-			beginDraw(obj, tile.getTexture(), false, false, mode);
+			beginDraw(obj, handle == null ? tileTexture : null, false, false, mode);
 			#if sceneprof h3d.impl.SceneProf.mark(obj); #end
 			setupColor(obj);
 
@@ -1076,6 +1133,13 @@ class RenderContext extends h3d.impl.RenderContext {
 				buffer.grow(pos + stride);
 				bufPos = QuadInstances.write(buffer, pos, mode, tile, ax, ay, dx1, dy2, dx2, dy1,
 					color.r, color.g, color.b, color.a);
+				if( handle != null ) {
+					bufPos = QuadInstances.writeHandle(buffer, bufPos, mode, handle.handle);
+					if( !bitmapHandleSet.exists(handle) ) {
+						bitmapHandleSet.set(handle, true);
+						bitmapTextureHandles.push(handle);
+					}
+				}
 				return true;
 			}
 
@@ -1181,7 +1245,10 @@ class RenderContext extends h3d.impl.RenderContext {
 			flush();
 			instanceMode = mode;
 			baseShader.instanced = mode != 0;
-			baseShader.fullInstance = mode == QuadInstances.AFFINE;
+			baseShader.fullInstance = mode != 0 && QuadInstances.isAffine(mode);
+			baseShader.indexedTexture = QuadInstances.isIndexed(mode);
+			baseShader.arrayBatch = QuadInstances.isArray(mode);
+			baseShader.nativeIndexedTexture = QuadInstances.isNativeIndexed(mode);
 			if( mode != 0 && quadInstances == null ) quadInstances = new QuadInstances();
 			baseShader.hasUVPos = hasUVPos;
 			baseShader.isRelative = isRelative;
