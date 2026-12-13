@@ -174,8 +174,7 @@ class Dropdown extends Flow {
 							cursor.visible = true;
 							cursor.x = 1;
 							cursor.y = item.y;
-							cursor.tile.width = minWidth - 2;
-							cursor.tile.height = Std.int(item.getSize().height);
+							cursor.tile.scaleToSize(minWidth - 2, Std.int(item.getSize().height));
 						}
 						onOverItem(item);
 					}

@@ -7,40 +7,40 @@ import h2d.impl.QuadInstances;
 import bael.internal.NativeJobs;
 #end
 
-/**
-	Iterates through the BatchElement linked list.
-**/
-private class ElementsIterator {
-	var e : BatchElement;
-	public inline function new(e) {
-		this.e = e;
-	}
-	public inline function hasNext() {
-		return e != null;
-	}
-	public inline function next() {
-		var n = e;
-		e = @:privateAccess e.next;
-		return n;
+/** Identifies one attachment to a SpriteBatch. */
+@:allow(h2d.SpriteBatch)
+class SpriteHandle {
+	final owner : SpriteBatch;
+	public final slot : Int;
+	public final generation : Int;
+
+	@:allow(h2d.SpriteBatch)
+	private function new(owner, slot, generation) {
+		this.owner = owner;
+		this.slot = slot;
+		this.generation = generation;
 	}
 }
 
-/**
-	Iterates through the BatchElement linked list in reverse (from the last element backwards to the first element).
-**/
+@:access(h2d.SpriteBatch)
+@:access(h2d.SpriteBatch.BatchElement)
+private class ElementsIterator {
+	var batch : SpriteBatch;
+	var element : BatchElement;
+	var step : Int;
 
-private class ReversedElementsIterator {
-	var e : BatchElement;
-	public inline function new(e) {
-		this.e = e;
+	public inline function new(batch:SpriteBatch, step:Int) {
+		this.batch = batch;
+		this.step = step;
+		element = batch.elementAt(step > 0 ? batch.orderStart : batch.orderEnd - 1, step);
 	}
-	public inline function hasNext() {
-		return e != null;
-	}
+
+	public inline function hasNext() return element != null;
+
 	public inline function next() {
-		var p = e;
-		e = @:privateAccess e.prev;
-		return p;
+		var current = element;
+		element = batch.elementAt(current.orderIndex + step, step);
+		return current;
 	}
 }
 
@@ -50,15 +50,17 @@ private class ReversedElementsIterator {
 	See `BasicElement` as an example of custom element logic.
 **/
 @:allow(h2d.SpriteBatch)
+@:access(h2d.SpriteBatch)
+@:access(h2d.SpriteBatch.SpriteHandle)
 class BatchElement {
 	/**
 		Element X position.
 	**/
-	public var x : Float = 0;
+	@:isVar public var x(default, set) : Float = 0;
 	/**
 		Element Y position.
 	**/
-	public var y : Float = 0;
+	@:isVar public var y(default, set) : Float = 0;
 	/**
 		Shortcut to set both `BatchElement.scaleX` and `BatchElement.scaleY` at the same time.
 
@@ -70,42 +72,39 @@ class BatchElement {
 
 		This variable is used only if `SpriteBatch.hasRotationScale` is set to `true`.
 	**/
-	public var scaleX : Float = 1;
+	@:isVar public var scaleX(default, set) : Float = 1;
 	/**
 		Y-axis scaling factor of the element.
 
 		This variable is used only if `SpriteBatch.hasRotationScale` is set to `true`.
 	**/
-	public var scaleY : Float = 1;
+	@:isVar public var scaleY(default, set) : Float = 1;
 	/**
 		Element rotation in radians.
 
 		This variable is used only if `SpriteBatch.hasRotationScale` is set to `true`.
 	**/
-	public var rotation : Float = 0;
+	@:isVar public var rotation(default, set) : Float = 0;
 	/**
 		Red tint value (0...1 range) of the element.
 	**/
-	public var r : Float = 1;
+	@:isVar public var r(default, set) : Float = 1;
 	/**
 		Green tint value (0...1 range) of the element.
 	**/
-	public var g : Float = 1;
+	@:isVar public var g(default, set) : Float = 1;
 	/**
 		Blue tint value (0...1 range) of the element.
 	**/
-	public var b : Float = 1;
+	@:isVar public var b(default, set) : Float = 1;
 	/**
 		Alpha value of the element.
 	**/
-	public var a : Float = 1;
+	@:isVar public var a(default, set) : Float = 1;
 	/**
-		The Tile this element renders.
-
-		Due to implementation specifics, this Tile instance is used only to provide rendering area, not the Texture itself,
-		as `SpriteBatch.tile` used as a source of rendered texture.
+		The Tile that supplies the element's geometry and texture.
 	**/
-	public var t : Tile;
+	@:isVar public var t(default, set) : Tile;
 	/**
 		The order it is drawn on screen.
 
@@ -120,14 +119,19 @@ class BatchElement {
 	/**
 		If set to `false`, element will not be rendered.
 	**/
-	public var visible : Bool = true;
+	@:isVar public var visible(default, set) : Bool = true;
 	/**
 		Reference to parent SpriteBatch instance.
 	**/
 	public var batch(default, null) : SpriteBatch;
 
-	var prev : BatchElement;
-	var next : BatchElement;
+	var slot = -1;
+	var orderIndex = -1;
+
+	/** The handle remains valid until the element leaves this batch. */
+	public function getHandle():SpriteHandle {
+		return batch == null ? null : new SpriteHandle(batch, slot, batch.generations[slot]);
+	}
 
 	/**
 		Create a new BatchElement instance with provided Tile.
@@ -135,6 +139,61 @@ class BatchElement {
 	**/
 	public function new( t : Tile ) {
 		this.t = t;
+	}
+
+	inline function set_x(v:Float) {
+		if( batch != null && x != v ) batch.markDirty(slot);
+		return x = v;
+	}
+
+	inline function set_y(v:Float) {
+		if( batch != null && y != v ) batch.markDirty(slot);
+		return y = v;
+	}
+
+	inline function set_scaleX(v:Float) {
+		if( batch != null && scaleX != v ) batch.markDirty(slot);
+		return scaleX = v;
+	}
+
+	inline function set_scaleY(v:Float) {
+		if( batch != null && scaleY != v ) batch.markDirty(slot);
+		return scaleY = v;
+	}
+
+	inline function set_rotation(v:Float) {
+		if( batch != null && rotation != v ) batch.markDirty(slot);
+		return rotation = v;
+	}
+
+	inline function set_r(v:Float) {
+		if( batch != null && r != v ) batch.markDirty(slot);
+		return r = v;
+	}
+
+	inline function set_g(v:Float) {
+		if( batch != null && g != v ) batch.markDirty(slot);
+		return g = v;
+	}
+
+	inline function set_b(v:Float) {
+		if( batch != null && b != v ) batch.markDirty(slot);
+		return b = v;
+	}
+
+	inline function set_a(v:Float) {
+		if( batch != null && a != v ) batch.markDirty(slot);
+		return a = v;
+	}
+
+	inline function set_t(v:Tile) {
+		if( batch != null && t != v ) batch.markDirty(slot);
+		return t = v;
+	}
+
+	inline function set_visible(v:Bool) {
+		if( batch != null && visible != v ) batch.markDirty(slot);
+		return visible = v;
 	}
 
 	inline function set_scale(v) {
@@ -158,11 +217,8 @@ class BatchElement {
 		if (this.batch == null)
 			return v;
 
-		// Remove and re-insert the item back into the batch sorted
-		if (this.batch.hasZOrder) {
-			this.batch.delete(this);
-			this.batch.add(this);
-		}
+		if( batch.hasZOrder ) batch.reorder(this);
+		else batch.sorted = false;
 		return v;
 	}
 
@@ -230,14 +286,18 @@ class BasicElement extends BatchElement {
 	An active batched tile renderer.
 
 	Compared to `TileGroup` which is expected to be used as a static geometry,
-	SpriteBatch uploads GPU buffer each frame by collecting data from added `BatchElement` instance.
-	Due to that, dynamically removing and adding new geometry is fairly simple.
+	SpriteBatch updates changed elements in CPU storage and uploads the instances visible to the camera.
+	Elements can be added, moved, and removed between draws.
 
 	Usage note: While SpriteBatch allows for multiple unique textures, each texture swap causes a new drawcall,
 	and due to that it's recommended to minimize the amount of used textures per SpriteBatch instance,
 	ideally limiting to only one texture.
 **/
 class SpriteBatch extends Drawable {
+
+	static inline var BLOCK_SHIFT = 6;
+	static inline var BLOCK_SIZE = 1 << BLOCK_SHIFT;
+	static inline var BLOCK_MASK = BLOCK_SIZE - 1;
 
 	public static var bufferLoads:Int = 0;
 
@@ -265,8 +325,36 @@ class SpriteBatch extends Drawable {
 		Get number of elements in this SpriteBatch
 	**/
 	public var length(get, null):Int;
-	var first : BatchElement;
-	var last : BatchElement;
+	var count = 0;
+	var elements : Array<BatchElement> = [];
+	var generations : Array<Int> = [];
+	var freeSlots : Array<Int> = [];
+	// keep deletions as holes until a compaction pays for itself
+	var order : Array<Int> = [];
+	var orderStart = 0;
+	var orderEnd = 0;
+	var sorted = true;
+	var linearOrder = true;
+	var dirty : Array<Int> = [];
+	var dirtySlots : Array<Bool> = [];
+	var textureIds : Array<Int> = [];
+	var bounds : Array<Float> = [];
+	var blockBounds : Array<Float> = [];
+	var records = new hxd.FloatBuffer();
+	var selected : Array<Int> = [];
+	var tileRevision = -1.;
+	var updating : BatchElement;
+	var resumeUpdate : BatchElement;
+	var recordMode = 0;
+	var slotsPrepared = 0;
+	var primaryId = 0;
+	var primaryCount = 0;
+	var visibleCount = 0;
+	var selectionSize = 0;
+	var selectionValid = false;
+	var selectionCulled = false;
+	var selectionDirect = false;
+	var selectionBounds = new h2d.col.Bounds();
 	var tmpBuf : hxd.FloatBuffer;
 	var buffer : Null<h3d.Buffer>;
 	var state : BatchDrawState;
@@ -292,170 +380,232 @@ class SpriteBatch extends Drawable {
 		@param before When set, element will be added to the beginning of the element chain (rendered first). If `hasZOrder` is enabled, this is ignored.
 	**/
 	public function add(e:BatchElement, before=false) {
-		needsGeometry = true;
-		e.batch = this;
-
-		// If hasZOrder=true insert it in the correct spot in the linked list.
-		if (hasZOrder) {
-			insertByZOrder(e);
-			return e;
-		}
-
-		// Default behaviour
-		addDefault(e);
+		detach(e);
+		var index = hasZOrder ? findZOrder(e.zOrder) : before ? orderStart : orderEnd;
+		var wasSorted = sorted;
+		attach(e, index);
+		if( hasZOrder && wasSorted && !Math.isNaN(e.zOrder) ) sorted = true;
 		return e;
 	}
-	/**
-		Add element by their z-order.
 
-		If the values are the same it will add it to front of the elements with the same values.
-		@param e The element to insert into the linked list sorted by z-order.
-	**/
-	function insertByZOrder(e:BatchElement) {
-		var inserted = false;
+	function findZOrder(z:Float):Int {
+		if( count != 0 && elements[order[orderEnd - 1]].zOrder <= z ) return orderEnd;
+		if( sorted && !Math.isNaN(z) ) {
+			var low = orderStart;
+			var high = orderEnd;
+			while( low < high ) {
+				var mid = low + ((high - low) >> 1);
+				var probe = mid;
+				while( probe < high && order[probe] < 0 ) probe++;
+				if( probe < high && elements[order[probe]].zOrder <= z ) low = probe + 1;
+				else high = mid;
+			}
+			return low;
+		}
 
-		for (e1 in this.getElementsReversed()) {
-			if (e1.zOrder <= e.zOrder) {
-				this.insertAfter(e, e1);
-				inserted = true;
-				break;
+		var i = orderEnd;
+		while( i > orderStart ) {
+			var slot = order[--i];
+			if( slot >= 0 && elements[slot].zOrder <= z ) return i + 1;
+		}
+		return orderStart;
+	}
+
+	inline function detach(e:BatchElement) {
+		if( e.batch != null ) e.batch.delete(e);
+	}
+
+	function attach(e:BatchElement, index:Int) {
+		var free = freeSlots.length;
+		var slot : Int;
+		if( free == 0 ) {
+			slot = elements.length;
+			generations.push(1);
+			dirtySlots.push(false);
+		} else {
+			slot = freeSlots[free - 1];
+			freeSlots.resize(free - 1);
+		}
+
+		elements[slot] = e;
+		e.slot = slot;
+		e.batch = this;
+		insertOrder(e, index);
+		markDirty(slot);
+	}
+
+	function insertOrder(e:BatchElement, index:Int) {
+		var previous = elementAt(index - 1, -1);
+		var following = elementAt(index, 1);
+		if( sorted && (Math.isNaN(e.zOrder) || (previous != null && previous.zOrder > e.zOrder)
+			|| (following != null && following.zOrder < e.zOrder)) )
+			sorted = false;
+
+		if( index > orderStart && index < orderEnd && order[index - 1] < 0 ) index--;
+		if( index == orderEnd ) {
+			orderEnd++;
+		} else if( index == orderStart && orderStart > 0 ) {
+			index = --orderStart;
+		} else if( order[index] >= 0 ) {
+			if( index == orderStart ) {
+				var extra = hxd.Math.imax(16, count >> 1);
+				var i = orderEnd;
+				while( i > orderStart ) {
+					--i;
+					var slot = order[i];
+					order[i + extra] = slot;
+					if( slot >= 0 ) elements[slot].orderIndex = i + extra;
+				}
+
+				orderEnd += extra;
+				orderStart += extra;
+				index = --orderStart;
+			} else {
+				var i = orderEnd++;
+				while( i > index ) {
+					var slot = order[i - 1];
+					order[i] = slot;
+					if( slot >= 0 ) elements[slot].orderIndex = i;
+					--i;
+				}
 			}
 		}
 
-		if (inserted == false) {
-			addDefault(e, true);
-		}
-		return e;
-	}
-	/**
-		Add element to the end (or beginning) of the element chain.
-		@param e The element to add.
-		@param before When set, element will be added to the beginning of the element chain (rendered first).
-	 */
-	inline function addDefault(e:BatchElement, before=false) {
-		if( first == null ) {
-			first = last = e;
-			e.prev = e.next = null;
-		} else if( before ) {
-			e.prev = null;
-			e.next = first;
-			first.prev = e;
-			first = e;
-		} else {
-			last.next = e;
-			e.prev = last;
-			e.next = null;
-			last = e;
-		}
-		return e;
-	}
-
-	/**
-		Removes all elements from the SpriteBatch.
-
-		Usage note: Does not clear the `BatchElement.batch` nor `next`/`prev` variables on the child elements.
-	**/
-	public function clear() {
-		first = last = null;
+		if( index != orderEnd - 1 || index != e.slot ) linearOrder = false;
+		order[index] = e.slot;
+		e.orderIndex = index;
+		count++;
 		needsGeometry = true;
+		selectionValid = false;
 	}
 
-	/**
-		Creates a new BatchElement and returns it. Shortcut to `add(new BatchElement(t))`
-		@param t The Tile element will render.
-	**/
-	public function alloc( t : Tile ) : BatchElement {
+	/** Resolves a handle issued by this batch, or returns null after removal. */
+	public function resolve(handle:SpriteHandle):BatchElement {
+		return handle != null && handle.owner == this && generations[handle.slot] == handle.generation
+			? elements[handle.slot] : null;
+	}
+
+	/** Removes all elements and invalidates their handles. */
+	public function clear() {
+		for( i in orderStart...orderEnd ) {
+			var slot = order[i];
+			if( slot >= 0 ) release(elements[slot]);
+		}
+
+		resumeUpdate = null;
+		orderStart = orderEnd = count = 0;
+		sorted = true;
+		linearOrder = true;
+		blockBounds.resize(0);
+		state.clear();
+		needsGeometry = true;
+		selectionValid = false;
+		primaryId = 0;
+	}
+
+	/** Creates and adds an element with the given tile. */
+	public function alloc(t:Tile):BatchElement {
 		return add(new BatchElement(t));
 	}
 
-	/**
-		Insert element before a certain element
-		@param e The element to insert
-		@param before The element to insert before
-	**/
+	/** Inserts an element immediately before an existing element. */
 	public function insertBefore(e:BatchElement, before:BatchElement) {
-		needsGeometry = true;
-		e.batch = this;
+		if( e == before && e.batch == this ) return e;
+		if( count != 0 && (before == null || before.batch != this) ) throw "Invalid insertion anchor";
 
-		if (first == null) { // List is likely empty
-			first = last = e;
-			e.prev = e.next = null;
-		} else if (before.prev == null) { // First element
-			before.prev = e;
-			e.prev = null;
-			e.next = before;
-			first = e;
-		} else { // Insert between 'before' and 'before.prev'
-			var tmp = before.prev;
-			e.prev = tmp;
-			tmp.next = e;
-
-			e.next = before;
-			before.prev = e;
-		}
+		detach(e);
+		attach(e, count == 0 ? orderEnd : before.orderIndex);
 		return e;
 	}
 
-	/**
-		Insert element after a certain element.
-		@param e The element to insert
-		@param after The element to insert after.
-	**/
+	/** Inserts an element immediately after an existing element. */
 	public function insertAfter(e:BatchElement, after:BatchElement) {
-		needsGeometry = true;
-		e.batch = this;
-		if (first == null) { // List is likely empty
-			first = last = e;
-			e.prev = e.next = null;
-		} else if (after.next == null) { // Last element
-			after.next = e;
-			e.prev = after;
-			e.next = null;
-			last = e;
-		} else { // Insert between 'after' and 'after.next'
-			var tmp = after.next;
-			e.next = tmp;
-			tmp.prev = e;
+		if( e == after && e.batch == this ) return e;
+		if( count != 0 && (after == null || after.batch != this) ) throw "Invalid insertion anchor";
 
-			e.prev = after;
-			after.next = e;
-		}
+		detach(e);
+		attach(e, count == 0 ? orderEnd : after.orderIndex + 1);
 		return e;
 	}
 
-	@:allow(h2d.BatchElement)
-	function delete(e : BatchElement) {
-		if( e.prev == null ) {
-			if( first == e )
-				first = e.next;
-		} else
-			e.prev.next = e.next;
-		if( e.next == null ) {
-			if( last == e )
-				last = e.prev;
-		} else
-			e.next.prev = e.prev;
-		needsGeometry = true;
+	function release(e:BatchElement) {
+		var slot = e.slot;
+		if( slot < textureIds.length ) setSlotTexture(slot, null, false);
+		elements[slot] = null;
 		e.batch = null;
+		e.slot = -1;
+		if( generations[slot] < 0x7FFFFFFF ) {
+			generations[slot]++;
+			freeSlots.push(slot);
+		}
+	}
+
+	function removeOrder(e:BatchElement) {
+		order[e.orderIndex] = -1;
+		needsGeometry = true;
+		selectionValid = false;
+		if( --count == 0 ) {
+			orderStart = orderEnd = 0;
+			sorted = true;
+		} else {
+			while( order[orderStart] < 0 ) orderStart++;
+			while( order[orderEnd - 1] < 0 ) orderEnd--;
+			if( orderEnd - orderStart > count * 2 || orderStart > hxd.Math.imax(64, count) ) compactOrder();
+		}
+	}
+
+	function compactOrder() {
+		linearOrder = false;
+		var dst = 0;
+		for( i in orderStart...orderEnd ) {
+			var slot = order[i];
+			if( slot < 0 ) continue;
+			order[dst] = slot;
+			elements[slot].orderIndex = dst++;
+		}
+
+		orderStart = 0;
+		orderEnd = dst;
+	}
+
+	function delete(e:BatchElement) {
+		if( e == updating || e == resumeUpdate ) resumeUpdate = elementAt(e.orderIndex + 1, 1);
+		removeOrder(e);
+		release(e);
+	}
+
+	function reorder(e:BatchElement) {
+		removeOrder(e);
+		insertOrder(e, findZOrder(e.zOrder));
+	}
+
+	function elementAt(index:Int, step:Int):BatchElement {
+		while( index >= orderStart && index < orderEnd ) {
+			var slot = order[index];
+			if( slot >= 0 ) return elements[slot];
+			index += step;
+		}
+		return null;
 	}
 
 	override function sync(ctx) {
 		super.sync(ctx);
 		if( hasUpdate ) {
-			var e = first;
+			var e = elementAt(orderStart, 1);
 			while( e != null ) {
-				if( !e.update(ctx.elapsedTime) )
-					e.remove();
-				e = e.next;
+				updating = e;
+				resumeUpdate = null;
+				if( !e.update(ctx.elapsedTime) ) e.remove();
+				e = e.batch == this ? elementAt(e.orderIndex + 1, 1) : resumeUpdate;
 			}
+			updating = resumeUpdate = null;
 		}
-		needsGeometry = true;
 	}
+
 
 	override function getBoundsRec( relativeTo, out, forSize ) {
 		super.getBoundsRec(relativeTo, out, forSize);
-		var e = first;
-		while( e != null ) {
+		for( e in getElements() ) {
 			var t = e.t;
 			if( hasRotationScale ) {
 				var ca = Math.cos(e.rotation), sa = Math.sin(e.rotation);
@@ -483,141 +633,284 @@ class SpriteBatch extends Drawable {
 				addBounds(relativeTo, out, x, y, 1e-10, 1e-10);
 			} else
 				addBounds(relativeTo, out, e.x + t.dx, e.y + t.dy, t.width, t.height);
-			e = e.next;
 		}
 	}
 
-	function flush(?viewport:h2d.col.Bounds, mode = 0, ?instanceData:hxd.FloatBuffer) {
-		if( first == null ) return;
+	inline function markDirty(slot:Int) {
+		needsGeometry = true;
+		selectionValid = false;
+		if( recordMode != 0 && !dirtySlots[slot] ) {
+			dirtySlots[slot] = true;
+			dirty.push(slot);
+		}
+	}
 
-		if( mode == 0 && tmpBuf == null ) tmpBuf = new hxd.FloatBuffer();
-		var tmp = mode == 0 ? tmpBuf : instanceData;
-		var capacity = tmp.length;
-		var pos = 0;
-		var e = first;
-		var runStart = 0;
-		var activeTexture : h3d.mat.Texture = null;
-		var recordSize = mode == 0 ? 32 : QuadInstances.format(mode).stride;
-		var count = 0;
-		#if hl
-		var data = hl.Bytes.getArray(tmp.getNative());
-		#end
-		#if (hl && bael && nipa_native_sprite_jobs)
-		final nativeGeometry = mode == 0 && hasRotationScale && NativeJobs.workers >= 0 && buffer != null && buffer.vertices >= 4096;
-		#end
+	function prepareStorage(mode:Int) {
+		var stride = QuadInstances.format(mode).stride;
+		var needed = elements.length;
+		if( needed > slotsPrepared || mode != recordMode ) {
+			if( needed > slotsPrepared ) slotsPrepared = hxd.Math.imax(needed, hxd.Math.imax(16, slotsPrepared << 1));
+			records.grow(slotsPrepared * stride);
+			if( textureIds.length < slotsPrepared ) textureIds[slotsPrepared - 1] = 0;
+			bounds[((slotsPrepared + BLOCK_MASK) & ~BLOCK_MASK) * 4 - 1] = 0.;
+		}
+
+		var changed = dirty.length != 0 || mode != recordMode;
+		if( mode != recordMode ) {
+			blockBounds.resize(0);
+			recordMode = mode;
+			for( slot in 0...needed ) prepareSlot(slot, stride, mode);
+		} else {
+			if( tileRevision != Tile.spriteRevision ) {
+				for( slot in 0...needed ) {
+					var e = elements[slot];
+					if( e == null || !e.visible || dirtySlots[slot] || e.t.spriteStamp <= tileRevision ) continue;
+					prepareSlot(slot, stride, mode);
+					changed = true;
+				}
+			}
+
+			for( slot in dirty ) prepareSlot(slot, stride, mode);
+		}
+
+		tileRevision = Tile.spriteRevision;
+		dirty.resize(0);
+		return changed;
+	}
+
+	function prepareSlot(slot:Int, stride:Int, mode:Int) {
+		dirtySlots[slot] = false;
+		var e = elements[slot];
+		if( e == null || !e.visible ) {
+			setSlotTexture(slot, null, false);
+			return;
+		}
+
+		var t = e.t;
+		if( t.spriteStamp < 0 ) t.spriteStamp = 0;
+		setSlotTexture(slot, t.getTexture(), true);
+
+		var x:Float, y:Float, dx:Float, dy:Float, crossX:Float, crossY:Float;
+		var left:Float, right:Float, top:Float, bottom:Float;
+		if( mode == QuadInstances.AFFINE ) {
+			var ca = Math.cos(e.rotation), sa = Math.sin(e.rotation);
+			var x0 = t.dx * e.scaleX, x1 = (t.dx + t.width) * e.scaleX;
+			var y0 = t.dy * e.scaleY, y1 = (t.dy + t.height) * e.scaleY;
+			x = x0 * ca - y0 * sa + e.x;
+			y = y0 * ca + x0 * sa + e.y;
+			dx = (x1 - x0) * ca;
+			dy = (y1 - y0) * ca;
+			crossX = (y0 - y1) * sa;
+			crossY = (x1 - x0) * sa;
+			left = e.x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
+			right = e.x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
+			top = e.y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
+			bottom = e.y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
+		} else {
+			x = e.x + t.dx;
+			y = e.y + t.dy;
+			var x1 = x + t.width + 0.1;
+			var y1 = y + t.height + 0.1;
+			dx = x1 - x;
+			dy = y1 - y;
+			crossX = crossY = 0.;
+			left = Math.min(x, x1);
+			right = Math.max(x, x1);
+			top = Math.min(y, y1);
+			bottom = Math.max(y, y1);
+		}
+
+		var b = ((slot & ~BLOCK_MASK) << 2) + (slot & BLOCK_MASK);
+		bounds[b] = left;
+		bounds[b + BLOCK_SIZE] = right;
+		bounds[b + 2 * BLOCK_SIZE] = top;
+		bounds[b + 3 * BLOCK_SIZE] = bottom;
+
+		// maintain conservative block bounds when individual sprites move
+		if( linearOrder ) {
+			var block = (slot >> BLOCK_SHIFT) << 2;
+			while( block >= blockBounds.length ) {
+				blockBounds.push(Math.POSITIVE_INFINITY);
+				blockBounds.push(Math.NEGATIVE_INFINITY);
+				blockBounds.push(Math.POSITIVE_INFINITY);
+				blockBounds.push(Math.NEGATIVE_INFINITY);
+			}
+			blockBounds[block] = Math.isNaN(left) ? Math.NEGATIVE_INFINITY : Math.min(blockBounds[block], left);
+			blockBounds[block + 1] = Math.isNaN(right) ? Math.POSITIVE_INFINITY : Math.max(blockBounds[block + 1], right);
+			blockBounds[block + 2] = Math.isNaN(top) ? Math.NEGATIVE_INFINITY : Math.min(blockBounds[block + 2], top);
+			blockBounds[block + 3] = Math.isNaN(bottom) ? Math.POSITIVE_INFINITY : Math.max(blockBounds[block + 3], bottom);
+		}
+
+		QuadInstances.write(records, slot * stride, mode, t, x, y, dx, dy, crossX, crossY, e.r, e.g, e.b, e.a);
+	}
+
+	inline function setSlotTexture(slot:Int, texture:h3d.mat.Texture, visible:Bool) {
+		var previous = textureIds[slot];
+		var id = !visible ? 0 : texture == null ? -1 : texture.id;
+		if( previous != id ) {
+			textureIds[slot] = id;
+			if( previous != 0 ) {
+				visibleCount--;
+				if( previous == primaryId ) primaryCount--;
+			}
+			if( visibleCount == 0 ) primaryId = id;
+			if( id != 0 ) {
+				visibleCount++;
+				if( id == primaryId && id > 0 ) primaryCount++;
+			}
+		}
+	}
+
+	/** Replaces element positions from two arrays in rendering order. */
+	public function setPositions(x:Array<Float>, y:Array<Float>) {
+		if( x.length != count || y.length != count ) throw "Position arrays must match the sprite count";
+
+		var j = 0;
+		for( i in orderStart...orderEnd ) {
+			var slot = order[i];
+			if( slot < 0 ) continue;
+			var e = elements[slot];
+			e.x = x[j];
+			e.y = y[j++];
+		}
+	}
+
+	function select(viewport:h2d.col.Bounds):Int {
+		if( selectionValid && selectionCulled == (viewport != null) &&
+			(viewport == null || (selectionBounds.xMin == viewport.xMin && selectionBounds.xMax == viewport.xMax &&
+				selectionBounds.yMin == viewport.yMin && selectionBounds.yMax == viewport.yMax)) )
+			return selectionSize;
+
+		selectionCulled = viewport != null;
+		if( viewport != null ) selectionBounds.load(viewport);
+
 		state.clear();
-
-		while( e != null ) {
-			if( !e.visible ) {
-				e = e.next;
-				continue;
+		var useBlocks = linearOrder && orderEnd - orderStart == count && ((orderEnd + BLOCK_MASK) >> BLOCK_SHIFT) <= (blockBounds.length >> 2);
+		var singleTexture = primaryCount == visibleCount && primaryCount > 0;
+		#if (hl && bael && nipa_native_sprite_jobs)
+		if( count >= 128 && singleTexture ) {
+			if( selected.length < visibleCount ) selected[visibleCount - 1] = 0;
+			var size = NativeJobs.selectSpriteInstances(hl.Bytes.getArray(order), orderStart, orderEnd,
+				hl.Bytes.getArray(textureIds), hl.Bytes.getArray(bounds), hl.Bytes.getArray(selected),
+				useBlocks ? hl.Bytes.getArray(blockBounds) : null,
+				viewport == null ? Math.NEGATIVE_INFINITY : viewport.xMin,
+				viewport == null ? Math.POSITIVE_INFINITY : viewport.xMax,
+				viewport == null ? Math.NEGATIVE_INFINITY : viewport.yMin,
+				viewport == null ? Math.POSITIVE_INFINITY : viewport.yMax);
+			if( size >= 0 ) {
+				if( size > 0 ) state.setTexture(elements[selected[0]].t.getTexture());
+				state.add(size * 4);
+				return finishSelection(size);
 			}
+		}
+		#end
 
-			var t = e.t;
-			var texture = t.getTexture();
-			if( texture != null ) activeTexture = texture;
-
-			var ca = 1., sa = 0.;
-			var x0, x1, y0, y1;
-			if( hasRotationScale ) {
-				ca = Math.cos(e.rotation);
-				sa = Math.sin(e.rotation);
-				x0 = t.dx * e.scaleX;
-				x1 = (t.dx + t.width) * e.scaleX;
-				y0 = t.dy * e.scaleY;
-				y1 = (t.dy + t.height) * e.scaleY;
-
-				if( viewport != null ) {
-					var left = e.x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
-					var right = e.x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
-					var top = e.y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
-					var bottom = e.y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
-					if( right < viewport.xMin || left > viewport.xMax || bottom < viewport.yMin || top > viewport.yMax ) {
-						e = e.next;
-						continue;
-					}
-				}
-			} else {
-				x0 = e.x + t.dx;
-				x1 = x0 + t.width + 0.1;
-				if( viewport != null && ((x0 < viewport.xMin && x1 < viewport.xMin) ||
-					(x0 > viewport.xMax && x1 > viewport.xMax)) ) {
-					e = e.next;
+		var size = 0;
+		var runStart = 0;
+		var activeSlot = -1;
+		var activeId = 0;
+		var runId = 0;
+		var blockEnd = orderStart;
+		var inside = false;
+		var i = orderStart;
+		while( i < orderEnd ) {
+			if( useBlocks && singleTexture && viewport != null && i == blockEnd ) {
+				var block = (i >> BLOCK_SHIFT) << 2;
+				blockEnd = hxd.Math.imin(orderEnd, (i + BLOCK_SIZE) & ~BLOCK_MASK);
+				var left = blockBounds[block], right = blockBounds[block + 1];
+				var top = blockBounds[block + 2], bottom = blockBounds[block + 3];
+				if( right < viewport.xMin || left > viewport.xMax || bottom < viewport.yMin || top > viewport.yMax ) {
+					i = blockEnd;
 					continue;
 				}
 
-				y0 = e.y + t.dy;
-				y1 = y0 + t.height + 0.1;
-				if( viewport != null && ((y0 < viewport.yMin && y1 < viewport.yMin) ||
-					(y0 > viewport.yMax && y1 > viewport.yMax)) ) {
-					e = e.next;
-					continue;
-				}
+				inside = left >= viewport.xMin && right <= viewport.xMax && top >= viewport.yMin && bottom <= viewport.yMax;
 			}
 
-			if( activeTexture != state.currentTexture ) {
-				state.add((count - runStart) * 4);
-				state.setTexture(activeTexture);
-				runStart = count;
+			var slot = order[i++];
+			if( slot < 0 ) continue;
+			var id = textureIds[slot];
+			if( id == 0 ) continue;
+			if( id > 0 ) {
+				activeId = id;
+				activeSlot = slot;
 			}
 
-			if( pos + recordSize > capacity ) {
-				capacity = hxd.Math.imax(pos + recordSize, capacity << 1);
-				tmp.grow(capacity);
-				#if hl
-				// growing the float array can move its backing storage
-				data = hl.Bytes.getArray(tmp.getNative());
-				#end
+			if( viewport != null && !inside ) {
+				var b = ((slot & ~BLOCK_MASK) << 2) + (slot & BLOCK_MASK);
+				if( bounds[b + BLOCK_SIZE] < viewport.xMin || bounds[b] > viewport.xMax ||
+					bounds[b + 3 * BLOCK_SIZE] < viewport.yMin || bounds[b + 2 * BLOCK_SIZE] > viewport.yMax ) continue;
 			}
 
-			count++;
-			if( mode != 0 ) {
-				if( hasRotationScale ) {
-					pos = QuadInstances.write(tmp, pos, mode, t, x0 * ca - y0 * sa + e.x, y0 * ca + x0 * sa + e.y,
-						(x1 - x0) * ca, (y1 - y0) * ca, (y0 - y1) * sa, (x1 - x0) * sa, e.r, e.g, e.b, e.a);
-				} else {
-					pos = QuadInstances.write(tmp, pos, mode, t, x0, y0, x1 - x0, y1 - y0, 0, 0, e.r, e.g, e.b, e.a);
-				}
-				e = e.next;
-				continue;
+			if( activeId != runId ) {
+				state.add((size - runStart) * 4);
+				state.setTexture(elements[activeSlot].t.getTexture());
+				runId = activeId;
+				runStart = size;
 			}
+			selected[size++] = slot;
+		}
 
-			#if (hl && bael && nipa_native_sprite_jobs)
-			if( nativeGeometry ) {
-				// each snapshot occupies the same slot as its output quad
-				final offset = pos << 2;
-				data.setF64(offset, e.x);
-				data.setF64(offset + 8, e.y);
-				data.setF64(offset + 16, t.dx);
-				data.setF64(offset + 24, t.dy);
-				data.setF64(offset + 32, t.width);
-				data.setF64(offset + 40, t.height);
-				data.setF64(offset + 48, e.scaleX);
-				data.setF64(offset + 56, e.scaleY);
-				data.setF64(offset + 64, e.rotation);
+		state.add((size - runStart) * 4);
+		return finishSelection(size);
+	}
 
-				data.setF32(offset + 72, t.u0);
-				data.setF32(offset + 76, t.v0);
-				data.setF32(offset + 80, t.u1);
-				data.setF32(offset + 84, t.v1);
-				data.setF32(offset + 88, t.u2c);
-				data.setF32(offset + 92, t.v2c);
-				data.setF32(offset + 96, t.u3);
-				data.setF32(offset + 100, t.v3);
-				data.setF32(offset + 104, e.r);
-				data.setF32(offset + 108, e.g);
-				data.setF32(offset + 112, e.b);
-				data.setF32(offset + 116, e.a);
-				pos += 32;
-				e = e.next;
-				continue;
-			}
+	function finishSelection(size:Int):Int {
+		selectionSize = size;
+		selectionValid = true;
+		selectionDirect = false;
+		if( size == count && linearOrder && orderStart == 0 && orderEnd == count ) {
+			selectionDirect = true;
+		} else if( size > 0 && selected[0] == 0 && selected[size - 1] == size - 1 ) {
+			var i = 1;
+			while( i < size && selected[i] == i ) i++;
+			selectionDirect = i == size;
+		}
+		return size;
+	}
+
+	function packInstances(size:Int, mode:Int, instanceData:hxd.FloatBuffer):hxd.FloatBuffer {
+		var stride = QuadInstances.format(mode).stride;
+		var length = size * stride;
+		if( selectionDirect ) return records;
+
+		if( instanceData.length < length ) instanceData.grow(hxd.Math.imax(length, instanceData.length << 1));
+		#if hl
+		var dst = hl.Bytes.getArray(instanceData.getNative());
+		var src = hl.Bytes.getArray(records.getNative());
+		#if (bael && nipa_native_sprite_jobs)
+		if( size >= 128 && NativeJobs.packSpriteInstances(src, records.length, hl.Bytes.getArray(selected), size, dst, stride) )
+			return instanceData;
+		#end
+		#end
+
+		for( i in 0...size ) {
+			var from = selected[i] * stride;
+			var to = i * stride;
+			#if hl
+			for( j in 0...stride ) dst.setF32((to + j) << 2, src.getF32((from + j) << 2));
+			#else
+			for( j in 0...stride ) instanceData[to + j] = records[from + j];
 			#end
+		}
+		return instanceData;
+	}
 
-			final r : hxd.impl.Float32 = e.r, g : hxd.impl.Float32 = e.g, b : hxd.impl.Float32 = e.b, a : hxd.impl.Float32 = e.a;
+	function flushGeometry(size:Int) {
+		if( tmpBuf == null ) tmpBuf = new hxd.FloatBuffer();
+		var length = size * 32;
+		if( tmpBuf.length < length ) tmpBuf.grow(hxd.Math.imax(length, tmpBuf.length << 1));
+		#if hl
+		var data = hl.Bytes.getArray(tmpBuf.getNative());
+		#end
+		var pos = 0;
+		for( i in 0...size ) {
+			var e = elements[selected[i]];
+			var t = e.t;
+			var r:hxd.impl.Float32 = e.r, g:hxd.impl.Float32 = e.g, b:hxd.impl.Float32 = e.b, a:hxd.impl.Float32 = e.a;
 			inline function emit(x:Float, y:Float, u:hxd.impl.Float32, v:hxd.impl.Float32) {
 				#if hl
-				final offset = pos << 2;
+				var offset = pos << 2;
 				data.setF32(offset, x);
 				data.setF32(offset + 4, y);
 				data.setF32(offset + 8, u);
@@ -628,49 +921,42 @@ class SpriteBatch extends Drawable {
 				data.setF32(offset + 28, a);
 				pos += 8;
 				#else
-				tmp[pos++] = x;
-				tmp[pos++] = y;
-				tmp[pos++] = u;
-				tmp[pos++] = v;
-				tmp[pos++] = r;
-				tmp[pos++] = g;
-				tmp[pos++] = b;
-				tmp[pos++] = a;
+				tmpBuf[pos++] = x;
+				tmpBuf[pos++] = y;
+				tmpBuf[pos++] = u;
+				tmpBuf[pos++] = v;
+				tmpBuf[pos++] = r;
+				tmpBuf[pos++] = g;
+				tmpBuf[pos++] = b;
+				tmpBuf[pos++] = a;
 				#end
 			}
 
 			if( hasRotationScale ) {
+				var ca = Math.cos(e.rotation), sa = Math.sin(e.rotation);
+				var x0 = t.dx * e.scaleX, x1 = (t.dx + t.width) * e.scaleX;
+				var y0 = t.dy * e.scaleY, y1 = (t.dy + t.height) * e.scaleY;
 				emit(x0 * ca - y0 * sa + e.x, y0 * ca + x0 * sa + e.y, t.u0, t.v0);
 				emit(x1 * ca - y0 * sa + e.x, y0 * ca + x1 * sa + e.y, t.u1, t.v1);
 				emit(x0 * ca - y1 * sa + e.x, y1 * ca + x0 * sa + e.y, t.u2c, t.v2c);
 				emit(x1 * ca - y1 * sa + e.x, y1 * ca + x1 * sa + e.y, t.u3, t.v3);
 			} else {
+				var x0 = e.x + t.dx, y0 = e.y + t.dy;
+				var x1 = x0 + t.width + 0.1, y1 = y0 + t.height + 0.1;
 				emit(x0, y0, t.u0, t.v0);
 				emit(x1, y0, t.u1, t.v1);
 				emit(x0, y1, t.u2c, t.v2c);
 				emit(x1, y1, t.u3, t.v3);
 			}
-
-			e = e.next;
 		}
 
-		#if (hl && bael && nipa_native_sprite_jobs)
-		if( nativeGeometry && pos > 0 )
-			NativeJobs.buildSpriteGeometry(data, capacity << 2, pos >> 5, NativeJobs.workers);
-		#end
-		state.add((count - runStart) * 4);
-		empty = count == 0;
-		if( empty || mode != 0 ) return;
-
-		var bufferVertices = count * 4;
-
+		var bufferVertices = size * 4;
 		if( buffer != null && !buffer.isDisposed() ) {
 			if( buffer.vertices >= bufferVertices ) {
 				buffer.uploadFloats(tmpBuf, 0, bufferVertices);
 				return;
 			}
 			buffer.dispose();
-			buffer = null;
 		}
 
 		buffer = hxd.impl.Allocator.get().ofSubFloats(tmpBuf, bufferVertices, hxd.BufferFormat.H2D, Dynamic);
@@ -683,35 +969,41 @@ class SpriteBatch extends Drawable {
 
 	@:allow(h2d)
 	function drawWith( ctx:RenderContext, obj : Drawable ) {
-		if( first == null ) return;
+		if( count == 0 ) return;
 
 		var cull = obj == this && shaders == null && ctx.getCullingViewport(obj, drawViewport);
 		if( cull && drawViewport.isEmpty() ) return;
 
 		var mode = 0;
-		if( ctx.supportsInstances(obj) && ctx.onBeginDraw == null ) {
-			var probe = first;
-			for( _ in 1...QuadInstances.MIN_BATCH_SIZE ) {
-				if( probe == null ) break;
-				probe = probe.next;
-			}
-			if( probe != null ) mode = hasRotationScale ? QuadInstances.AFFINE : QuadInstances.COMPACT;
+		if( count >= QuadInstances.MIN_BATCH_SIZE && ctx.supportsInstances(obj) && ctx.onBeginDraw == null )
+			mode = hasRotationScale ? QuadInstances.AFFINE : QuadInstances.COMPACT;
+
+		if( mode != 0 ) ctx.flush();
+
+		var storageMode = hasRotationScale ? QuadInstances.AFFINE : QuadInstances.COMPACT;
+		var changed = false;
+		if( dirty.length != 0 || recordMode != storageMode || tileRevision != Tile.spriteRevision ) {
+			changed = prepareStorage(storageMode);
+			if( changed ) selectionValid = false;
 		}
 
 		if( mode != 0 ) {
-			ctx.flush();
-			var instanceData = @:privateAccess ctx.instanceScratch;
-			flush(cull ? drawViewport : null, mode, instanceData);
+			var size = select(cull ? drawViewport : null);
 			needsGeometry = true;
-			if( empty || !ctx.prepareBatch(obj, mode) ) return;
+			if( size == 0 ) return;
+
+			var instanceData = packInstances(size, mode, @:privateAccess ctx.instanceScratch);
+			if( !ctx.prepareBatch(obj, mode) ) return;
 
 			var stream = @:privateAccess ctx.quadInstances;
 			state.drawInstances(ctx, stream, mode, instanceData);
 			return;
 		}
 
-		if( cull || needsGeometry || !fullGeometry || (buffer != null && buffer.isDisposed()) ) {
-			flush(cull ? drawViewport : null);
+		if( cull || changed || needsGeometry || !fullGeometry || (buffer != null && buffer.isDisposed()) ) {
+			var size = select(cull ? drawViewport : null);
+			empty = size == 0;
+			if( !empty ) flushGeometry(size);
 			fullGeometry = !cull;
 			needsGeometry = false;
 		}
@@ -724,7 +1016,7 @@ class SpriteBatch extends Drawable {
 		Checks if SpriteBatch contains any elements.
 	**/
 	public inline function isEmpty() {
-		return first == null;
+		return count == 0;
 	}
 
 	/**
@@ -733,7 +1025,7 @@ class SpriteBatch extends Drawable {
 		Adding or removing the elements will affect the Iterator results.
 	**/
 	public inline function getElements() {
-		return new ElementsIterator(first);
+		return new ElementsIterator(this, 1);
 	}
 
 	/**
@@ -742,7 +1034,7 @@ class SpriteBatch extends Drawable {
 		Adding or removing the elements will affect the Iterator results.
 	**/
 	public inline function getElementsReversed() {
-		return new ReversedElementsIterator(last);
+		return new ElementsIterator(this, -1);
 	}
 
 	/**
@@ -750,7 +1042,7 @@ class SpriteBatch extends Drawable {
 		@return Int
 	**/
 	function get_length():Int {
-		return [for (e in this.getElements()) e].length;
+		return count;
 	}
 
 	override function onRemove() {
@@ -761,5 +1053,6 @@ class SpriteBatch extends Drawable {
 		}
 		state.clear();
 		needsGeometry = true;
+		selectionValid = false;
 	}
 }

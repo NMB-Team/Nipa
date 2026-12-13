@@ -954,8 +954,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 				finalTile.dx = (finalTile.dx + xMin) / scaleX;
 				finalTile.dy = (finalTile.dy + yMin) / scaleY;
 			}
-			finalTile.width  = finalTile.width / scaleX;
-			finalTile.height = finalTile.height / scaleY;
+			finalTile.scaleToSize(finalTile.width / scaleX, finalTile.height / scaleY);
 		}
 
 		shader.filterMatrixA.load(oldA);
