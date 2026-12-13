@@ -29,6 +29,8 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	var cullingKnown = false;
 	var cullingCache : h2d.col.Bounds;
 	var cullingBounds : h2d.col.Bounds;
+	var syncPending = true;
+	var syncEveryFrame : Bool;
 	/**
 		The parent container of this object.
 		See `Object.contentChanged` for more details.
@@ -80,7 +82,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		The amount of horizontal and vertical scaling of this object, in one point.
 		Setting `scaleX` and `scaleY` will also work fine, and will modify this value as well.
 	 */
-	public var totalScale(default, null) : h2d.col.Point = new h2d.col.Point(1, 1); // TODO: find a better name for this?? totalScale seems off to me idk
+	@:isVar public var totalScale(get, null) : h2d.col.Point = new h2d.col.Point(1, 1);
 
 	/**
 		Is the object and its children are displayed on screen.
@@ -133,7 +135,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		Automatically cleared on `Object.sync` and can be manually synced with the `Object.syncPos`.
 	**/
 	@:dox(show)
-	var posChanged : Bool;
+	var posChanged(default, set) : Bool;
 	/**
 		A flag that indicates whether the object was allocated or not.
 
@@ -150,10 +152,37 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	**/
 	public function new( ?parent : Object ) {
 		matA = 1; matB = 0; matC = 0; matD = 1; absX = 0; absY = 0;
+		// only exact built-in types with passive sync may skip their subtree
+		var type = Type.getClass(this);
+		syncEveryFrame = type != Object && type != Bitmap && type != Drawable &&
+			type != World && type != Layers && type != TileGroup && type != SpriteBatch;
+
 		posChanged = parent != null;
 		children = [];
 		if( parent != null )
 			parent.addChild(this);
+	}
+
+	function get_totalScale() {
+		// callers can retain the point and mutate it between frames
+		if( !syncEveryFrame ) {
+			syncEveryFrame = true;
+			invalidateSync();
+		}
+		return totalScale;
+	}
+
+	inline function set_posChanged(value:Bool) {
+		if( value ) invalidateSync();
+		return posChanged = value;
+	}
+
+	function invalidateSync() {
+		var object = this;
+		while( object != null && !object.syncPending ) {
+			object.syncPending = true;
+			object = object.parent;
+		}
 	}
 
 	/**
@@ -477,6 +506,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		if( !allocated && s.allocated )
 			s.onRemove();
 		s.parent = this;
+		invalidateSync();
 		if( Std.isOfType(this, World) ) @:privateAccess (cast this : World).register(s);
 		s.parentContainer = parentContainer;
 		s.posChanged = true;
@@ -650,11 +680,16 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	**/
 	@:dox(show)
 	function sync( ctx : RenderContext ) {
-		if( totalScale.x != scaleX || totalScale.y != scaleY ) {
-			@:bypassAccessor scaleX = totalScale.x;
-			@:bypassAccessor scaleY = totalScale.y;
+		lastFrame = ctx.frame;
+		if( !syncPending && !posChanged ) return;
+		syncPending = false;
+
+		var scalePoint = @:bypassAccessor totalScale;
+		if( scalePoint.x != scaleX || scalePoint.y != scaleY ) {
+			@:bypassAccessor scaleX = scalePoint.x;
+			@:bypassAccessor scaleY = scalePoint.y;
 			cullingTransformChanged();
-			posChanged = true;
+			@:bypassAccessor posChanged = true;
 		}
 
 		var changed = posChanged;
@@ -663,16 +698,17 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 			posChanged = false;
 		}
 
-		lastFrame = ctx.frame;
 		var p = 0, len = children.length;
 		while( p < len ) {
 			var c = children[p];
 			if( c == null )
 				break;
 			if( c.lastFrame != ctx.frame ) {
-				if( changed ) c.posChanged = true;
-				c.sync(ctx);
+				if( changed ) @:bypassAccessor c.posChanged = true;
+				if( c.syncPending || c.posChanged ) c.sync(ctx);
+				else c.lastFrame = ctx.frame;
 			}
+			if( c.parent == this && c.syncPending ) syncPending = true;
 			// if the object was removed, let's restart again.
 			// our lastFrame ensure that no object will get synched twice
 			if( children[p] != c ) {
@@ -681,6 +717,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 			} else
 				p++;
 		}
+		if( syncEveryFrame ) syncPending = true;
 	}
 
 	/**
@@ -1060,7 +1097,8 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		var bounds = cullingCache;
 		if( bounds.isEmpty() ) return true;
 
-		var sx = totalScale.x, sy = totalScale.y;
+		var scalePoint = @:bypassAccessor totalScale;
+		var sx = scalePoint.x, sy = scalePoint.y;
 		var x0 = bounds.xMin * sx, x1 = bounds.xMax * sx;
 		var y0 = bounds.yMin * sy, y1 = bounds.yMax * sy;
 
@@ -1137,14 +1175,14 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	inline function set_scaleX(v) {
 		if( v != scaleX ) cullingTransformChanged();
 		posChanged = true;
-		totalScale.x = v;
+		(@:bypassAccessor totalScale).x = v;
 		return scaleX = v;
 	}
 
 	inline function set_scaleY(v) {
 		if( v != scaleY ) cullingTransformChanged();
 		posChanged = true;
-		totalScale.y = v;
+		(@:bypassAccessor totalScale).y = v;
 		return scaleY = v;
 	}
 

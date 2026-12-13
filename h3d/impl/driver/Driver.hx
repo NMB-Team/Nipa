@@ -354,6 +354,36 @@ class Driver {
 
 	// --- Bindless
 
+	@:allow(h2d.RenderContext)
+	function supportsIndexed2D():Bool return false;
+
+	@:allow(h2d.RenderContext)
+	@:allow(h2d.impl.BatchDrawState)
+	function usesNativeIndexed2DHandles():Bool return false;
+
+	@:allow(h2d.RenderContext)
+	function getIndexed2DHandle(t:h3d.mat.Texture):h3d.mat.TextureHandle return null;
+
+	@:allow(h2d.RenderContext)
+	@:allow(h2d.impl.BatchDrawState)
+	function selectIndexed2DHandles(handles:Array<h3d.mat.TextureHandle>) {
+		selectTextureHandles(handles);
+	}
+
+	@:allow(h2d.RenderContext)
+	@:allow(h2d.impl.BatchDrawState)
+	function textureArrayBatchLimit():Int return 0;
+
+	@:allow(h2d.impl.BatchDrawState)
+	function supportsArrayBatchFormat(format:h3d.mat.Data.TextureFormat) {
+		return format.match(RGBA | BGRA | SRGB_ALPHA);
+	}
+
+	@:allow(h2d.impl.BatchDrawState)
+	function copyTextureToArrayLayer(from:h3d.mat.Texture, to:h3d.mat.TextureArray, layer:Int) {
+		throw "Texture array copies are unavailable";
+	}
+
 	public function getTextureHandle( t : h3d.mat.Texture ) : h3d.mat.TextureHandle {
 		throw "Bindless is not implemented on this platform";
 	}

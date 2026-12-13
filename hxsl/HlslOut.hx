@@ -484,7 +484,7 @@ class HlslOut {
 		case ResolveSampler:
 			var tt = args[1].t;
 			var tstr = getTexType(tt);
-			decl('void resolveSampler( uint2 id, $tstr tex, SamplerState sampler ) { tex = ResourceDescriptorHeap[NonUniformResourceIndex(id.x)]; sampler = SamplerDescriptorHeap[NonUniformResourceIndex(id.y)]; }');
+			decl('void resolveSampler( uint2 id, out $tstr tex, out SamplerState sampler ) { tex = ResourceDescriptorHeap[NonUniformResourceIndex(id.x)]; sampler = SamplerDescriptorHeap[NonUniformResourceIndex(id.y)]; }');
 		case ResolveBuffer:
 			decl('void resolveBuffer( uint id, StructuredBuffer<${(args[1].t.match(TBuffer(TInt,_,_)))?"int":"float"}> buf) { buf = ResourceDescriptorHeap[NonUniformResourceIndex(id)]; }');
 		default:
@@ -587,13 +587,15 @@ class HlslOut {
 			ident(v);
 		case TCall({ e : TGlobal(SetLayout) },_):
 			// ignore
-		case TCall({ e : TGlobal(g = (Texture | TextureLod)) }, args):
+		case TCall({ e : TGlobal(g = (Texture | TextureLod | TextureGrad)) }, args):
 			addValue(args[0], tabs);
 			switch( g ) {
 			case Texture:
 				add(isVertex ? ".SampleLevel(" : ".Sample(");
 			case TextureLod:
 				add(".SampleLevel(");
+			case TextureGrad:
+				add(".SampleGrad(");
 			default:
 				throw "assert";
 			}

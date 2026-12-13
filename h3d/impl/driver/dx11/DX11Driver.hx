@@ -565,6 +565,7 @@ class DX11Driver extends h3d.impl.driver.Driver {
 	}
 
 	override function generateMipMaps(texture:h3d.mat.Texture) {
+		@:privateAccess texture.arrayBatchRevision++;
 		if( hasDeviceError ) return;
 		final t:DX11Texture = texture.t;
 		DX11Commands.generateMips(t.view);
@@ -730,6 +731,7 @@ class DX11Driver extends h3d.impl.driver.Driver {
 	}
 
 	override function uploadTexturePixels(t:h3d.mat.Texture, pixels:hxd.Pixels, mipLevel:Int, side:Int) {
+		@:privateAccess t.arrayBatchRevision++;
 		pixels.convert(t.format);
 		if( hasDeviceError ) return;
 		var mipLevels = t.mipLevels;
@@ -1063,6 +1065,19 @@ class DX11Driver extends h3d.impl.driver.Driver {
 		};
 	}
 
+	override function textureArrayBatchLimit() return Driver.getSupportedVersion() >= 11 ? 2048 : 0;
+
+	override function copyTextureToArrayLayer(from:h3d.mat.Texture, to:h3d.mat.TextureArray, layer:Int) {
+		final src:DX11Texture = from.t;
+		final dst:DX11Texture = to.t;
+		final levels = from.mipLevels;
+		for( mip in 0...levels )
+			dst.res.copySubresourceRegion(layer * levels + mip, 0, 0, 0, src.res, mip, null);
+
+		from.lastFrame = frame;
+		to.flags.set(WasCleared);
+	}
+
 	override function copyTexture(from:h3d.mat.Texture, to:h3d.mat.Texture) {
 		if( from.t == null || from.format != to.format || from.width != to.width || from.height != to.height || from.layerCount != to.layerCount || from.residentMip != to.residentMip )
 			return false;
@@ -1077,6 +1092,7 @@ class DX11Driver extends h3d.impl.driver.Driver {
 		final toTexture:DX11Texture = to.t;
 		final fromTexture:DX11Texture = from.t;
 		toTexture.res.copyResource(fromTexture.res);
+		@:privateAccess to.arrayBatchRevision++;
 		to.flags.set(WasCleared);
 		return true;
 	}

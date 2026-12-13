@@ -93,6 +93,9 @@ class Checker {
 				[for( t in texDefs ) { args : [{ name : "tex", type : TSampler(t.dim,t.arr) }, { name : "uv", type : t.uv }], ret : vec4 }];
 			case TextureLod:
 				[for( t in texDefs ) { args : [{ name : "tex", type : TSampler(t.dim,t.arr) }, { name : "uv", type : t.uv }, { name : "lod", type : TFloat }], ret : vec4 }];
+			case TextureGrad:
+				[{args: [{name:"tex", type:TSampler(T2D, false)}, {name:"uv", type:vec2},
+					{name:"dx", type:vec2}, {name:"dy", type:vec2}], ret:vec4}];
 			case Texel:
 				[for( t in texDefs ) { args : [{ name : "tex", type : TSampler(t.dim,t.arr) }, { name : "pos", type : t.iuv }], ret : vec4 }];
 			case TexelLod:
@@ -1201,6 +1204,7 @@ class Checker {
 			case ["get", TSampler(_)]: Texture;
 			case ["get", TChannel(_)]: ChannelRead;
 			case ["getLod", TSampler(_)]: TextureLod;
+			case ["getGrad", TSampler(_)]: TextureGrad;
 			case ["getLod", TChannel(_)]: ChannelReadLod;
 			case ["fetch", TSampler(_)]: Texel;
 			case ["fetchLod", TSampler(_)]: TexelLod;

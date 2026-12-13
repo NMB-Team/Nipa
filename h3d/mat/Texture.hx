@@ -36,6 +36,7 @@ class Texture {
 	var memoryIndex = -1;
 	var evictionIndex = -1;
 	var bits : Int;
+	var arrayBatchRevision = 0.;
 	var waitLoads : Array<Void -> Void>;
 	@:bits(bits) public var mipMap : MipMap;
 	@:bits(bits) public var filter : Filter;

@@ -12,6 +12,8 @@ class Base2d extends hxsl.Shader {
 			@perInstance var quadBasis : Vec3;
 			@perInstance var quadUV : Vec4;
 			@perInstance var quadColor : Vec4;
+			@perInstance var quadTexture : Vec2;
+			@perInstance var quadNativeTexture : Vec4;
 		};
 
 		var output : {
@@ -22,6 +24,7 @@ class Base2d extends hxsl.Shader {
 		@global var time : Float;
 		@param var zValue : Float;
 		@param var texture : Sampler2D;
+		@param var arrayTexture : Sampler2DArray;
 		#if texture_filtering
 		@param var runtimeMipMapFilter : Float;
 		#end
@@ -32,6 +35,10 @@ class Base2d extends hxsl.Shader {
 		var textureColor : Vec4;
 		@var var calculatedUV : Vec2;
 
+		@flat var textureHandle : IVec2;
+		@const var indexedTexture : Bool;
+		@const var nativeIndexedTexture : Bool;
+		@const var arrayBatch : Bool;
 		@const var instanced : Bool;
 		@const var fullInstance : Bool;
 		@const var isRelative : Bool;
@@ -80,9 +87,25 @@ class Base2d extends hxsl.Shader {
 				absolutePosition.zw = spritePosition.zw;
 			} else
 				absolutePosition = spritePosition;
-			textureColor = texture.get(calculatedUV);
+			if( indexedTexture ) {
+				if( nativeIndexedTexture ) {
+					var parts = ivec4(input.quadNativeTexture);
+					textureHandle = ivec2(parts.x | (parts.y << 16), parts.z | (parts.w << 16));
+				} else {
+					textureHandle = ivec2(input.quadTexture);
+				}
+
+				var indexedSampler : Sampler2D;
+				resolveSampler(textureHandle, indexedSampler);
+				textureColor = indexedSampler.getGrad(calculatedUV, dFdx(calculatedUV), dFdy(calculatedUV));
+			} else if( arrayBatch ) {
+				textureHandle = ivec2(input.quadTexture);
+				textureColor = arrayTexture.get(vec3(calculatedUV, float(textureHandle.x)));
+			} else {
+				textureColor = texture.get(calculatedUV);
+			}
 			#if texture_filtering
-			if( runtimeMipMapFilter > 0.0 ) {
+			if( !indexedTexture && !arrayBatch && runtimeMipMapFilter > 0.0 ) {
 				var dx = dFdx(calculatedUV);
 				var dy = dFdy(calculatedUV);
 				var texSize = vec2(texture.size());

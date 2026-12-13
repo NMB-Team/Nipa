@@ -7,6 +7,10 @@ import bael.d3d12.resource.Resources.ResourceFlag;
 import h3d.impl.driver.dx12.descriptor.BlockHeap;
 
 class TextureData extends ResourceData {
+	@:allow(h3d.impl.driver.dx12.DX12Driver)
+	var indexed2DHandles:Map<Int, h3d.mat.TextureHandle>;
+	@:allow(h3d.impl.driver.dx12.DX12Driver)
+	var indexed2DViews:Map<Int, Int>;
 	public var format : DxgiFormat;
 	public var mipCount = 1;
 	public var arraySize = 1;

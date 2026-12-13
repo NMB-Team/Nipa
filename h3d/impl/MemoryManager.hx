@@ -39,6 +39,8 @@ class MemoryManager {
 	var quadIndexes32 : Indexes;
 	public var bufferMemory(default, null) : Float = 0;
 	public var texMemory(default, null) : Float = 0;
+	@:allow(h2d.impl.BatchDrawState)
+	var textureArrayBatchBytes = 0.;
 
 	/**
 	 	How much time a texture should be kept into memory if it's not used.
@@ -360,6 +362,7 @@ class MemoryManager {
 		t.memoryIndex = textures.length;
 		textures.push(t);
 		updateTextureEviction(t);
+		t.arrayBatchRevision++;
 		texMemory += memSize(t);
 	}
 

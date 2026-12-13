@@ -6,9 +6,7 @@ import h3d.Buffer;
 /**
 	Automates buffer segmentation when rendering 2D geometry with multiple unique textures.
 
-	Primary use-case is to allow usage of multiple textures without the need to manually manage them.
-	Causes extra draw call each time a texture is swapped.
-	Due to that, for production it is recommended to combine assets in atlases for optimal performance.
+	Compatible instanced quads can share a draw across texture changes. Other geometry is drawn in consecutive texture runs.
 
 	Depending on geometry type, vertex count should be in groups of 4 vertices per quad or 3 indices per triangle.
 **/
@@ -27,6 +25,19 @@ class BatchDrawState {
 
 	var head : StateEntry;
 	var tail : StateEntry;
+	var indexedBuffer:Buffer;
+	var indexedDirty = true;
+	var indexedDirtySlots:Array<Int> = [];
+	var indexedUploadRanges:Array<Int> = [];
+	var packedMode = 0;
+	var arrayTexture:h3d.mat.TextureArray;
+	var arrayTextureBytes = 0.;
+	var arrayTextures:Array<h3d.mat.Texture> = [];
+	var arrayRevisions:Array<Float> = [];
+	var arrayLayers:Map<h3d.mat.Texture, Int> = [];
+	var indexedTextures:Array<h3d.mat.Texture>;
+	var indexedHandles:Array<h3d.mat.TextureHandle> = [];
+	var indexedHandleMap:Map<h3d.mat.Texture, h3d.mat.TextureHandle> = [];
 
 	/**
 		Create a new BatchDrawState instance.
@@ -68,6 +79,8 @@ class BatchDrawState {
 	public inline function add( count : Int ) {
 		tail.count += count;
 		totalCount += count;
+		indexedDirty = true;
+		indexedTextures = null;
 	}
 
 	/**
@@ -82,6 +95,10 @@ class BatchDrawState {
 		tail = head;
 		tail.count = 0;
 		totalCount = 0;
+		indexedTextures = null;
+		indexedDirty = true;
+		indexedHandles.resize(0);
+		indexedHandleMap.clear();
 	}
 
 	/**
@@ -174,6 +191,30 @@ class BatchDrawState {
 
 
 	@:allow(h2d.SpriteBatch)
+	function drawInstanceRuns(ctx:RenderContext, stream:QuadInstances, mode:Int, selected:Array<Int>, ends:Array<Int>) {
+		var state = head;
+		var last = tail.next;
+		var from = 0;
+		var run = 0;
+		var stateEnd = 0;
+
+		while( state != last ) {
+			stateEnd += state.count >> 2;
+			if( from < stateEnd ) {
+				ctx.swapTexture(state.texture);
+				while( from < stateEnd ) {
+					var to = hxd.Math.imin(stateEnd, ends[run]);
+					stream.draw(ctx.engine, mode, selected[from], to - from);
+					from = to;
+					if( from == ends[run] ) run++;
+				}
+			}
+
+			state = state.next;
+		}
+	}
+
+	@:allow(h2d.SpriteBatch)
 	@:allow(h2d.TileGroup)
 	function drawInstances(ctx:RenderContext, stream:QuadInstances, mode:Int, ?data:hxd.FloatBuffer, start = 0, end = -1) {
 		var cursor = 0;
@@ -211,6 +252,282 @@ class BatchDrawState {
 			cursor = next;
 			state = state.next;
 		}
+	}
+
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	@:allow(h2d.TileGroup.TileGroupBlock)
+	function disposeIndexed() {
+		releaseTextureArray();
+		arrayTextures.resize(0);
+		arrayRevisions.resize(0);
+		arrayLayers.clear();
+
+		if( indexedBuffer != null ) indexedBuffer.dispose();
+		indexedBuffer = null;
+		indexedDirtySlots.resize(0);
+		indexedHandles.resize(0);
+		indexedHandleMap.clear();
+	}
+
+	@:allow(h2d.SpriteBatch)
+	inline function invalidateIndexedSlot(slot:Int, hasTexture:Bool) {
+		if( indexedBuffer != null && !indexedDirty ) {
+			if( !hasTexture || indexedDirtySlots.length >= 1024 )
+				indexedDirty = true;
+			else
+				indexedDirtySlots.push(slot);
+		}
+	}
+
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup.TileGroupBlock)
+	@:access(h2d.SpriteBatch.BatchElement)
+	function drawTexturedInstances(ctx:RenderContext, obj:Drawable, mode:Int,
+			records:hxd.FloatBuffer, selected:Array<Int>, start:Int, end:Int, ?elements:Array<h2d.SpriteBatch.BatchElement>):Int {
+		if( head == tail ) {
+			if( indexedBuffer != null ) disposeIndexed();
+			return 0;
+		}
+		var bindless = ctx.supportsIndexedTextures();
+		if( indexedTextures == null ) {
+			final limit = bindless ? 0x7FFFFFFF : ctx.engine.driver.textureArrayBatchLimit();
+			indexedTextures = [];
+			arrayLayers.clear();
+			final seen:Map<h3d.mat.Texture, Bool> = [];
+			var entry = head;
+			while( entry != tail.next ) {
+				final texture = entry.texture;
+				if( texture == null ) {
+					indexedTextures = null;
+					return 0;
+				}
+				if( !seen.exists(texture) ) {
+					seen.set(texture, true);
+					indexedTextures.push(texture);
+					if( indexedTextures.length > limit ) {
+						indexedTextures.resize(0);
+						break;
+					}
+				}
+
+				entry = entry.next;
+			}
+		}
+
+		indexedHandles.resize(0);
+		if( bindless ) {
+			for( texture in indexedTextures ) {
+				final handle = ctx.indexedTextureHandle(obj, texture);
+				if( handle == null ) {
+					bindless = false;
+					break;
+				}
+				if( indexedHandleMap.get(texture) != handle ) {
+					indexedDirty = true;
+					indexedHandleMap.set(texture, handle);
+				}
+
+				indexedHandles.push(handle);
+			}
+		}
+
+		if( !bindless && !prepareTextureArray(ctx.engine) ) {
+			disposeIndexed();
+			return 0;
+		}
+
+		final textureMode = !bindless ? QuadInstances.ARRAY
+			: ctx.engine.driver.usesNativeIndexed2DHandles() ? QuadInstances.NATIVE_INDEXED : QuadInstances.INDEXED;
+		final indexedMode = mode + textureMode;
+		final format = QuadInstances.format(indexedMode);
+		final rebuild = indexedDirty || packedMode != indexedMode || indexedBuffer == null || indexedBuffer.isDisposed() ||
+			indexedBuffer.format != format || (indexedDirtySlots.length != 0 && selected != null);
+		if( rebuild ) {
+			final count = totalCount >> 2;
+			final fromStride = QuadInstances.format(mode).stride;
+			final data = @:privateAccess ctx.instanceScratch;
+			data.grow(count * format.stride);
+			#if hl
+			final sourceBytes = hl.Bytes.getArray(records.getNative());
+			final destBytes = hl.Bytes.getArray(data.getNative());
+			#end
+			var entry = head;
+			var index = 0;
+			var dest = 0;
+			while( entry != tail.next ) {
+				final handle = bindless ? indexedHandleMap.get(entry.texture).handle : haxe.Int64.ofInt(arrayLayers.get(entry.texture));
+				final limit = index + (entry.count >> 2);
+				while( index < limit ) {
+					final from = (selected == null ? index : selected[index]) * fromStride;
+					#if hl
+					destBytes.blit(dest << 2, sourceBytes, from << 2, fromStride << 2);
+					#else
+					for( field in 0...fromStride ) data[dest + field] = records[from + field];
+					#end
+					dest += fromStride;
+					dest = QuadInstances.writeHandle(data, dest, indexedMode, handle);
+					index++;
+				}
+
+				entry = entry.next;
+			}
+
+			if( indexedBuffer == null || indexedBuffer.isDisposed() || indexedBuffer.format != format || indexedBuffer.vertices < count ) {
+				if( indexedBuffer != null ) indexedBuffer.dispose();
+				indexedBuffer = new Buffer(count, format, [Dynamic]);
+			} else {
+				ctx.engine.driver.discardBuffer(indexedBuffer);
+			}
+			indexedBuffer.uploadFloats(data, 0, count);
+			#if nipa_measure_instance_uploads
+			QuadInstances.uploadedBytes += count * format.strideBytes;
+			#end
+			indexedDirty = false;
+			packedMode = indexedMode;
+			indexedDirtySlots.resize(0);
+		} else if( indexedDirtySlots.length != 0 ) {
+			uploadChangedInstances(ctx, indexedMode, mode, records, elements);
+		}
+
+		@:privateAccess ctx.prepareBatch(obj, indexedMode, false);
+		if( bindless ) {
+			ctx.beforeDraw();
+			ctx.engine.driver.selectIndexed2DHandles(indexedHandles);
+		} else {
+			ctx.swapTexture(arrayTexture);
+		}
+		final stream = @:privateAccess ctx.quadInstances;
+		stream.bind(indexedBuffer);
+		stream.draw(ctx.engine, indexedMode, start, end - start);
+		return indexedMode;
+	}
+
+	@:access(h2d.SpriteBatch.BatchElement)
+	function uploadChangedInstances(ctx:RenderContext, indexedMode:Int, mode:Int, records:hxd.FloatBuffer,
+			elements:Array<h2d.SpriteBatch.BatchElement>) {
+		final data = @:privateAccess ctx.instanceScratch;
+		final fromStride = QuadInstances.format(mode).stride;
+		final stride = QuadInstances.format(indexedMode).stride;
+		final bindless = QuadInstances.isIndexed(indexedMode);
+		indexedDirtySlots.sort((a, b) -> a - b);
+		data.grow((indexedDirtySlots[indexedDirtySlots.length - 1] + 1) * stride);
+		indexedUploadRanges.resize(0);
+
+		var start = indexedDirtySlots[0];
+		var end = start;
+		for( slot in indexedDirtySlots ) {
+			if( slot < end ) continue;
+			if( slot != end ) {
+				indexedUploadRanges.push(start);
+				indexedUploadRanges.push(end);
+				start = slot;
+			}
+
+			final source = slot * fromStride;
+			final dest = slot * stride;
+			for( field in 0...fromStride ) data[dest + field] = records[source + field];
+
+			final texture = elements[slot].t.getTexture();
+			final handle = bindless ? indexedHandleMap.get(texture).handle : haxe.Int64.ofInt(arrayLayers.get(texture));
+			QuadInstances.writeHandle(data, dest + fromStride, indexedMode, handle);
+			end = slot + 1;
+		}
+		indexedUploadRanges.push(start);
+		indexedUploadRanges.push(end);
+
+		#if (hl && bael && gfx_vulkan)
+		final vulkan = Std.downcast(ctx.engine.driver, h3d.impl.driver.vulkan.VulkanDriver);
+		if( vulkan != null && indexedUploadRanges.length > 2 ) {
+			@:privateAccess vulkan.uploadQuadInstanceRanges(indexedBuffer, data, indexedUploadRanges);
+			#if nipa_measure_instance_uploads
+			for( i in 0...(indexedUploadRanges.length >> 1) )
+				QuadInstances.uploadedBytes += (indexedUploadRanges[(i << 1) + 1] - indexedUploadRanges[i << 1]) * stride * 4;
+			#end
+			indexedDirtySlots.resize(0);
+			return;
+		}
+		#end
+
+		for( i in 0...(indexedUploadRanges.length >> 1) ) {
+			final start = indexedUploadRanges[i << 1];
+			final length = indexedUploadRanges[(i << 1) + 1] - start;
+			indexedBuffer.uploadFloats(data, start * stride, length, start);
+			#if nipa_measure_instance_uploads
+			QuadInstances.uploadedBytes += length * stride * 4;
+			#end
+		}
+		indexedDirtySlots.resize(0);
+	}
+
+	@:access(h3d.mat.Texture)
+	function releaseTextureArray() {
+		if( arrayTexture == null ) return;
+		arrayTexture.mem.textureArrayBatchBytes -= arrayTextureBytes;
+		arrayTexture.dispose();
+		arrayTexture = null;
+		arrayTextureBytes = 0.;
+	}
+
+	@:access(h3d.mat.Texture)
+	function prepareTextureArray(engine:h3d.Engine):Bool {
+		final driver = engine.driver;
+		final count = indexedTextures.length;
+		if( count < 2 || count > driver.textureArrayBatchLimit() ) return false;
+
+		final first = indexedTextures[0];
+		final width = first.width;
+		final height = first.height;
+		final levels = first.mipLevels;
+		final format = first.format;
+		if( !driver.supportsArrayBatchFormat(format) ) return false;
+
+		// only mirror textures whose entire mip chain can be copied without conversion
+		final samplerBits = first.bits & ~(h3d.mat.Texture.filter_mask | h3d.mat.Texture.wrap_mask);
+		for( texture in indexedTextures ) {
+			if( texture.t == null || texture.width != width || texture.height != height || texture.format != format ||
+				texture.customMipLevels > 0 || texture.mipLevels != levels || texture.residentMip != 0 ||
+				texture.startingMip != 0 || texture.slice != 0 || !texture.flags.has(WasCleared) ||
+				texture.flags.has(Target) || texture.flags.has(Writable) || texture.flags.has(Dynamic) ||
+				texture.flags.has(Loading) || texture.flags.has(Streamed) || texture.flags.has(Cube) ||
+				texture.flags.has(IsArray) || texture.flags.has(Is3D) ||
+				(texture.bits & ~(h3d.mat.Texture.filter_mask | h3d.mat.Texture.wrap_mask)) != samplerBits )
+				return false;
+			texture.lastFrame = hxd.Timer.frameCount;
+		}
+
+		if( arrayTexture == null || arrayTexture.isDisposed() || arrayTexture.width != width ||
+			arrayTexture.height != height || arrayTexture.format != format || arrayTexture.mipLevels != levels ||
+			arrayTexture.layerCount < count ) {
+			var bytes = 0.;
+			for( mip in 0...levels )
+				bytes += hxd.Math.imax(1, width >> mip) * 1. * hxd.Math.imax(1, height >> mip) * 4 * count;
+			if( bytes > 32 * 1024 * 1024 || engine.mem.textureArrayBatchBytes - arrayTextureBytes + bytes > 128 * 1024 * 1024 )
+				return false;
+
+			releaseTextureArray();
+			final flags:Array<h3d.mat.Data.TextureFlags> = levels > 1 ? [MipMapped, ManualMipMapGen] : [];
+			arrayTexture = new h3d.mat.TextureArray(width, height, count, flags, format);
+			arrayTextureBytes = bytes;
+			engine.mem.textureArrayBatchBytes += bytes;
+			arrayTextures.resize(0);
+			arrayRevisions.resize(0);
+		}
+
+		arrayTexture.loadBits(samplerBits);
+		for( layer in 0...count ) {
+			final texture = indexedTextures[layer];
+			if( arrayTextures[layer] != texture || arrayRevisions[layer] != texture.arrayBatchRevision ) {
+				driver.copyTextureToArrayLayer(texture, arrayTexture, layer);
+				arrayTextures[layer] = texture;
+				arrayRevisions[layer] = texture.arrayBatchRevision;
+			}
+			if( arrayLayers.get(texture) != layer ) arrayLayers.set(texture, layer);
+		}
+		arrayTextures.resize(count);
+		arrayRevisions.resize(count);
+
+		return true;
 	}
 
 	inline function get_currentTexture() return tail.texture;

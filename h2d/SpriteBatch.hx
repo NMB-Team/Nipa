@@ -142,47 +142,47 @@ class BatchElement {
 	}
 
 	inline function set_x(v:Float) {
-		if( batch != null && x != v ) batch.markDirty(slot);
+		if( batch != null && x != v ) batch.markDirty(slot, SpriteBatch.TRANSFORM_DIRTY);
 		return x = v;
 	}
 
 	inline function set_y(v:Float) {
-		if( batch != null && y != v ) batch.markDirty(slot);
+		if( batch != null && y != v ) batch.markDirty(slot, SpriteBatch.TRANSFORM_DIRTY);
 		return y = v;
 	}
 
 	inline function set_scaleX(v:Float) {
-		if( batch != null && scaleX != v ) batch.markDirty(slot);
+		if( batch != null && scaleX != v ) batch.markDirty(slot, SpriteBatch.TRANSFORM_DIRTY);
 		return scaleX = v;
 	}
 
 	inline function set_scaleY(v:Float) {
-		if( batch != null && scaleY != v ) batch.markDirty(slot);
+		if( batch != null && scaleY != v ) batch.markDirty(slot, SpriteBatch.TRANSFORM_DIRTY);
 		return scaleY = v;
 	}
 
 	inline function set_rotation(v:Float) {
-		if( batch != null && rotation != v ) batch.markDirty(slot);
+		if( batch != null && rotation != v ) batch.markDirty(slot, SpriteBatch.TRANSFORM_DIRTY);
 		return rotation = v;
 	}
 
 	inline function set_r(v:Float) {
-		if( batch != null && r != v ) batch.markDirty(slot);
+		if( batch != null && r != v ) batch.markDirty(slot, SpriteBatch.COLOR_DIRTY);
 		return r = v;
 	}
 
 	inline function set_g(v:Float) {
-		if( batch != null && g != v ) batch.markDirty(slot);
+		if( batch != null && g != v ) batch.markDirty(slot, SpriteBatch.COLOR_DIRTY);
 		return g = v;
 	}
 
 	inline function set_b(v:Float) {
-		if( batch != null && b != v ) batch.markDirty(slot);
+		if( batch != null && b != v ) batch.markDirty(slot, SpriteBatch.COLOR_DIRTY);
 		return b = v;
 	}
 
 	inline function set_a(v:Float) {
-		if( batch != null && a != v ) batch.markDirty(slot);
+		if( batch != null && a != v ) batch.markDirty(slot, SpriteBatch.COLOR_DIRTY);
 		return a = v;
 	}
 
@@ -286,12 +286,10 @@ class BasicElement extends BatchElement {
 	An active batched tile renderer.
 
 	Compared to `TileGroup` which is expected to be used as a static geometry,
-	SpriteBatch updates changed elements in CPU storage and uploads the instances visible to the camera.
+	SpriteBatch updates changed elements in CPU storage and reuses GPU instance records across cameras.
 	Elements can be added, moved, and removed between draws.
 
-	Usage note: While SpriteBatch allows for multiple unique textures, each texture swap causes a new drawcall,
-	and due to that it's recommended to minimize the amount of used textures per SpriteBatch instance,
-	ideally limiting to only one texture.
+	Sprites are rendered in element order. Compatible textures can share a draw call when the renderer supports it.
 **/
 class SpriteBatch extends Drawable {
 
@@ -314,7 +312,7 @@ class SpriteBatch extends Drawable {
 	/**
 		Enables usage of `update` method in SpriteBatch elements.
 	**/
-	public var hasUpdate : Bool = false;
+	public var hasUpdate(default, set) : Bool = false;
 	/**
 		Enables z-ordering on added BatchElements.
 
@@ -336,16 +334,31 @@ class SpriteBatch extends Drawable {
 	var sorted = true;
 	var linearOrder = true;
 	var dirty : Array<Int> = [];
-	var dirtySlots : Array<Bool> = [];
+	static inline var COLOR_DIRTY = 1;
+	static inline var TRANSFORM_DIRTY = 2;
+	static inline var TILE_DIRTY = 4;
+	static inline var ALL_DIRTY = COLOR_DIRTY | TRANSFORM_DIRTY | TILE_DIRTY;
+	static inline var MAX_INSTANCE_RUNS = 1024;
+	static inline var MAX_UPLOAD_RANGES = 128;
+
+	var dirtySlots : Array<Int> = [];
 	var textureIds : Array<Int> = [];
 	var bounds : Array<Float> = [];
 	var blockBounds : Array<Float> = [];
 	var records = new hxd.FloatBuffer();
+	var resident : h3d.Buffer;
+	var residentDirty : Array<Int> = [];
+	var uploadRanges : Array<Int> = [];
+	var residentAllDirty = false;
+	var instanceRuns : Array<Int> = [];
+	var instanceRunsReady = false;
 	var selected : Array<Int> = [];
 	var tileRevision = -1.;
 	var updating : BatchElement;
 	var resumeUpdate : BatchElement;
 	var recordMode = 0;
+	var storageChangeFrame = -1;
+	var storageChangedSlots = 0;
 	var slotsPrepared = 0;
 	var primaryId = 0;
 	var primaryCount = 0;
@@ -421,7 +434,7 @@ class SpriteBatch extends Drawable {
 		if( free == 0 ) {
 			slot = elements.length;
 			generations.push(1);
-			dirtySlots.push(false);
+			dirtySlots.push(0);
 		} else {
 			slot = freeSlots[free - 1];
 			freeSlots.resize(free - 1);
@@ -498,6 +511,7 @@ class SpriteBatch extends Drawable {
 		linearOrder = true;
 		blockBounds.resize(0);
 		state.clear();
+		state.disposeIndexed();
 		needsGeometry = true;
 		selectionValid = false;
 		primaryId = 0;
@@ -591,6 +605,7 @@ class SpriteBatch extends Drawable {
 	override function sync(ctx) {
 		super.sync(ctx);
 		if( hasUpdate ) {
+			invalidateSync();
 			var e = elementAt(orderStart, 1);
 			while( e != null ) {
 				updating = e;
@@ -600,6 +615,11 @@ class SpriteBatch extends Drawable {
 			}
 			updating = resumeUpdate = null;
 		}
+	}
+
+	function set_hasUpdate(value:Bool) {
+		if( value ) invalidateSync();
+		return hasUpdate = value;
 	}
 
 
@@ -636,16 +656,17 @@ class SpriteBatch extends Drawable {
 		}
 	}
 
-	inline function markDirty(slot:Int) {
+	inline function markDirty(slot:Int, flags = ALL_DIRTY) {
 		needsGeometry = true;
-		selectionValid = false;
-		if( recordMode != 0 && !dirtySlots[slot] ) {
-			dirtySlots[slot] = true;
-			dirty.push(slot);
+		if( (flags & TILE_DIRTY) != 0 ) selectionValid = false;
+		if( recordMode != 0 ) {
+			var previous = dirtySlots[slot];
+			if( previous == 0 ) dirty.push(slot);
+			dirtySlots[slot] = previous | flags;
 		}
 	}
 
-	function prepareStorage(mode:Int) {
+	function prepareStorage(mode:Int, frame:Int) {
 		var stride = QuadInstances.format(mode).stride;
 		var needed = elements.length;
 		if( needed > slotsPrepared || mode != recordMode ) {
@@ -656,7 +677,14 @@ class SpriteBatch extends Drawable {
 		}
 
 		var changed = dirty.length != 0 || mode != recordMode;
+		if( storageChangeFrame != frame ) {
+			storageChangeFrame = frame;
+			storageChangedSlots = 0;
+		}
 		if( mode != recordMode ) {
+			storageChangedSlots = needed;
+			selectionValid = false;
+			residentAllDirty = true;
 			blockBounds.resize(0);
 			recordMode = mode;
 			for( slot in 0...needed ) prepareSlot(slot, stride, mode);
@@ -664,13 +692,14 @@ class SpriteBatch extends Drawable {
 			if( tileRevision != Tile.spriteRevision ) {
 				for( slot in 0...needed ) {
 					var e = elements[slot];
-					if( e == null || !e.visible || dirtySlots[slot] || e.t.spriteStamp <= tileRevision ) continue;
-					prepareSlot(slot, stride, mode);
+					if( e == null || !e.visible || e.t.spriteStamp <= tileRevision ) continue;
+					markDirty(slot, ALL_DIRTY);
 					changed = true;
 				}
 			}
 
-			for( slot in dirty ) prepareSlot(slot, stride, mode);
+			storageChangedSlots += dirty.length;
+			for( slot in dirty ) prepareSlot(slot, stride, mode, dirtySlots[slot]);
 		}
 
 		tileRevision = Tile.spriteRevision;
@@ -678,8 +707,8 @@ class SpriteBatch extends Drawable {
 		return changed;
 	}
 
-	function prepareSlot(slot:Int, stride:Int, mode:Int) {
-		dirtySlots[slot] = false;
+	function prepareSlot(slot:Int, stride:Int, mode:Int, flags = ALL_DIRTY) {
+		dirtySlots[slot] = 0;
 		var e = elements[slot];
 		if( e == null || !e.visible ) {
 			setSlotTexture(slot, null, false);
@@ -687,8 +716,28 @@ class SpriteBatch extends Drawable {
 		}
 
 		var t = e.t;
-		if( t.spriteStamp < 0 ) t.spriteStamp = 0;
-		setSlotTexture(slot, t.getTexture(), true);
+		state.invalidateIndexedSlot(slot, t.getTexture() != null);
+		if( resident != null && !residentAllDirty ) {
+			residentDirty.push(slot);
+			if( residentDirty.length >= ((elements.length + 3) >> 2) ) {
+				residentAllDirty = true;
+				residentDirty.resize(0);
+			}
+		}
+
+		if( flags == COLOR_DIRTY ) {
+			var color = slot * stride + 8;
+			records[color] = e.r;
+			records[color + 1] = e.g;
+			records[color + 2] = e.b;
+			records[color + 3] = e.a;
+			return;
+		}
+
+		if( (flags & TILE_DIRTY) != 0 ) {
+			if( t.spriteStamp < 0 ) t.spriteStamp = 0;
+			setSlotTexture(slot, t.getTexture(), true);
+		}
 
 		var x:Float, y:Float, dx:Float, dy:Float, crossX:Float, crossY:Float;
 		var left:Float, right:Float, top:Float, bottom:Float;
@@ -725,6 +774,10 @@ class SpriteBatch extends Drawable {
 		bounds[b + BLOCK_SIZE] = right;
 		bounds[b + 2 * BLOCK_SIZE] = top;
 		bounds[b + 3 * BLOCK_SIZE] = bottom;
+		if( selectionValid && selectionCulled && (selectionSize != visibleCount ||
+			right < selectionBounds.xMin || left > selectionBounds.xMax ||
+			bottom < selectionBounds.yMin || top > selectionBounds.yMax) )
+			selectionValid = false;
 
 		// maintain conservative block bounds when individual sprites move
 		if( linearOrder ) {
@@ -858,15 +911,114 @@ class SpriteBatch extends Drawable {
 	function finishSelection(size:Int):Int {
 		selectionSize = size;
 		selectionValid = true;
-		selectionDirect = false;
-		if( size == count && linearOrder && orderStart == 0 && orderEnd == count ) {
-			selectionDirect = true;
-		} else if( size > 0 && selected[0] == 0 && selected[size - 1] == size - 1 ) {
+		instanceRunsReady = false;
+		selectionDirect = size == count && linearOrder && orderStart == 0 && orderEnd == count;
+		if( !selectionDirect && size > 0 && selected[0] == 0 && selected[size - 1] == size - 1 ) {
 			var i = 1;
 			while( i < size && selected[i] == i ) i++;
 			selectionDirect = i == size;
 		}
+
 		return size;
+	}
+
+	function hasInstanceRuns(size:Int) {
+		if( instanceRunsReady ) return instanceRuns.length != 0;
+		instanceRunsReady = true;
+		instanceRuns.resize(0);
+
+		for( i in 1...size ) {
+			if( selected[i] == selected[i - 1] + 1 ) continue;
+			if( instanceRuns.length == MAX_INSTANCE_RUNS ) {
+				instanceRuns.resize(0);
+				return false;
+			}
+			instanceRuns.push(i);
+		}
+
+		if( instanceRuns.length == MAX_INSTANCE_RUNS || (instanceRuns.length >= 32 && size < (instanceRuns.length + 1) * 16) ) {
+			instanceRuns.resize(0);
+			return false;
+		}
+
+		instanceRuns.push(size);
+		return true;
+	}
+
+	function uploadResident(mode:Int) {
+		var format = QuadInstances.format(mode);
+		var newBuffer = resident == null || resident.isDisposed() || resident.format != format || resident.vertices < elements.length;
+		if( newBuffer ) {
+			if( resident != null ) resident.dispose();
+			resident = new h3d.Buffer(slotsPrepared, format, [Dynamic]);
+			residentAllDirty = true;
+		}
+
+		var count = elements.length;
+		var dirtyCount = residentDirty.length;
+		var full = residentAllDirty;
+		var uploaded = 0;
+		if( !full && dirtyCount != 0 ) {
+			// include short clean gaps to reduce the number of transfers
+			residentDirty.sort((a, b) -> a - b);
+			uploadRanges.resize(0);
+			var start = residentDirty[0];
+			var end = start + 1;
+			for( i in 1...dirtyCount ) {
+				var slot = residentDirty[i];
+				if( slot - end > 8 ) {
+					uploadRanges.push(start);
+					uploadRanges.push(end);
+					uploaded += end - start;
+					if( uploadRanges.length == MAX_UPLOAD_RANGES * 2 ) {
+						full = true;
+						break;
+					}
+					start = slot;
+				}
+				end = slot + 1;
+			}
+			if( !full ) {
+				uploadRanges.push(start);
+				uploadRanges.push(end);
+				uploaded += end - start;
+				full = uploaded >= (count >> 1);
+			}
+		}
+
+		if( full ) {
+			#if (!macro && (gfx_opengl || (!gfx_vulkan && !gfx_dx11 && !gfx_dx12 && !gfx_metal)))
+			var driver = h3d.Engine.getCurrent().driver;
+			if( !newBuffer && Std.isOfType(driver, h3d.impl.driver.opengl.OpenGLDriver) ) driver.discardBuffer(resident);
+			#end
+			resident.uploadFloats(records, 0, count);
+			#if nipa_measure_instance_uploads
+			QuadInstances.uploadedBytes += count * format.strideBytes;
+			#end
+		} else if( dirtyCount != 0 ) {
+			var handled = false;
+			#if (hl && bael && gfx_vulkan)
+			var vulkan = Std.downcast(h3d.Engine.getCurrent().driver, h3d.impl.driver.vulkan.VulkanDriver);
+			if( vulkan != null && uploadRanges.length > 2 ) {
+				vulkan.uploadQuadInstanceRanges(resident, records, uploadRanges);
+				handled = true;
+			}
+			#end
+
+			if( !handled ) {
+				for( i in 0...(uploadRanges.length >> 1) ) {
+					var start = uploadRanges[i << 1];
+					var length = uploadRanges[(i << 1) + 1] - start;
+					resident.uploadFloats(records, start * format.stride, length, start);
+				}
+			}
+			#if nipa_measure_instance_uploads
+			QuadInstances.uploadedBytes += uploaded * format.strideBytes;
+			#end
+		}
+
+		residentAllDirty = false;
+		residentDirty.resize(0);
 	}
 
 	function packInstances(size:Int, mode:Int, instanceData:hxd.FloatBuffer):hxd.FloatBuffer {
@@ -983,8 +1135,7 @@ class SpriteBatch extends Drawable {
 		var storageMode = hasRotationScale ? QuadInstances.AFFINE : QuadInstances.COMPACT;
 		var changed = false;
 		if( dirty.length != 0 || recordMode != storageMode || tileRevision != Tile.spriteRevision ) {
-			changed = prepareStorage(storageMode);
-			if( changed ) selectionValid = false;
+			changed = prepareStorage(storageMode, ctx.frame);
 		}
 
 		if( mode != 0 ) {
@@ -992,11 +1143,24 @@ class SpriteBatch extends Drawable {
 			needsGeometry = true;
 			if( size == 0 ) return;
 
-			var instanceData = packInstances(size, mode, @:privateAccess ctx.instanceScratch);
+			if( ctx.canBatchTextures() &&
+				state.drawTexturedInstances(ctx, obj, mode, records, selectionDirect ? null : selected, 0, size, elements) != 0 )
+				return;
+
 			if( !ctx.prepareBatch(obj, mode) ) return;
 
 			var stream = @:privateAccess ctx.quadInstances;
-			state.drawInstances(ctx, stream, mode, instanceData);
+			var sparseChurn = size < (elements.length >> 1) && storageChangeFrame == ctx.frame && storageChangedSlots * 2 >= size &&
+				(resident == null || residentAllDirty || residentDirty.length != 0);
+			if( !sparseChurn && (selectionDirect || hasInstanceRuns(size)) ) {
+				uploadResident(mode);
+				stream.bind(resident);
+				if( selectionDirect ) state.drawInstances(ctx, stream, mode);
+				else state.drawInstanceRuns(ctx, stream, mode, selected, instanceRuns);
+			} else {
+				var instanceData = packInstances(size, mode, @:privateAccess ctx.instanceScratch);
+				state.drawInstances(ctx, stream, mode, instanceData);
+			}
 			return;
 		}
 
@@ -1046,7 +1210,13 @@ class SpriteBatch extends Drawable {
 	}
 
 	override function onRemove() {
+		state.disposeIndexed();
 		super.onRemove();
+		if( resident != null ) {
+			resident.dispose();
+			resident = null;
+		}
+		residentDirty.resize(0);
 		if( buffer != null ) {
 			buffer.dispose();
 			buffer = null;

@@ -112,8 +112,7 @@ class MetalOut {
   var outputVars:Array<TVar>;
 
   // Bindless texturing support
-  var bindlessSamplers:Map<Int, Int>;
-  var bindlessSamplersCount:Int;
+  var bindlessSamplers:Map<Int, String>;
 
   public var varNames:Map<Int, String>;
 
@@ -507,26 +506,18 @@ class MetalOut {
               add("))");
             }
           case TGlobal(ResolveSampler):
-            // Bindless texturing: resolve texture and sampler from bindless arrays
-            // args[0] = handle (uint2), args[1] = texture variable
-            if (args.length >= 2) {
-              switch (args[1].e) {
-                case TVar(v):
-                  // Reassign texture from bindless array
-                  ident(v);
-                  add(" = bindlessTextures[");
-                  writeExpr(args[0]);
-                  add(".x];\n");
-                  // Create local sampler variable
-                  add("\t");
-                  bindlessSamplers.set(v.id, bindlessSamplersCount++);
-                default:
-                  // Fallback
-                  writeExpr(args[1]);
-                  add(" = bindlessTextures[");
-                  writeExpr(args[0]);
-                  add(".x]");
-              }
+            switch (args[1].e) {
+              case TVar(v) if (isFragment && v.type.match(TSampler(T2D, false))):
+                final name = "_indexedSampler_" + varName(v);
+                ident(v);
+                add(" = indexedTextures.images[uint((");
+                writeExpr(args[0]);
+                add(").x)];\n\tsampler " + name + " = indexedTextures.samplers[uint((");
+                writeExpr(args[0]);
+                add(").y)]");
+                bindlessSamplers.set(v.id, name);
+              default:
+                throw "Metal texture arguments require a local fragment Sampler2D";
             }
           case TGlobal(TextureSize):
             var texture = args[0];
@@ -549,7 +540,7 @@ class MetalOut {
               add('.get_${dimensions[index]}()');
             }
             add(")");
-          case TGlobal(Texture | TextureLod):
+          case TGlobal(Texture | TextureLod | TextureGrad):
             // Metal texture sampling: texture.sample(sampler, coords) or depth2d.read(coords)
             // HXSL: texture(tex, coords) or textureLod(tex, coords, lod)
             if (args.length >= 2) {
@@ -607,28 +598,23 @@ class MetalOut {
                 writeExpr(args[0]); // This outputs the texture
                 add(".sample(");
 
-                add("fragmentSamplers[");
-                // Check if this is a bindless-resolved texture
-                var usedBindlessSampler = false;
-                switch (args[0].e) {
-                  case TVar(v):
-                    var bsIdx = bindlessSamplers.get(v.id);
-                    if (bsIdx != null) {
-                      add("0");
-                      usedBindlessSampler = true;
-                    }
-                  default:
-                }
-                if (!usedBindlessSampler) {
+                final indexedSampler = switch (args[0].e) {
+                  case TVar(v): bindlessSamplers.get(v.id);
+                  default: null;
+                };
+                if (indexedSampler != null) {
+                  add(indexedSampler + ", ");
+                } else {
+                  add("fragmentSamplers[");
+                  var texIndex = -1;
                   switch (args[0].e) {
-                    case TArray(_, { e: TConst(CInt(idx)) }):
-                      add(Std.string(idx));
+                    case TArray(_, {e: TConst(CInt(index))}):
+                      texIndex = index;
                     default:
-                      add("0");
                   }
+                  add(Std.string(texIndex < 0 ? 0 : texIndex));
+                  add("], ");
                 }
-                add("]");
-                add(", ");
 
                 if (isTextureArray) {
                   // For texture2d_array: sample(sampler, float2 coords, uint array_index)
@@ -642,10 +628,18 @@ class MetalOut {
                 else {
                   writeExpr(args[1]); // UV coordinates
                 }
-                if (func.e.match(TGlobal(TextureLod))) {
-                  add(", level(");
-                  writeExpr(args[2]);
-                  add(")");
+                switch (func.e) {
+                  case TGlobal(TextureLod):
+                    add(", level(");
+                    writeExpr(args[2]);
+                    add(")");
+                  case TGlobal(TextureGrad):
+                    add(", gradient2d(");
+                    writeExpr(args[2]);
+                    add(", ");
+                    writeExpr(args[3]);
+                    add(")");
+                  default:
                 }
                 add(")");
               }
@@ -1142,7 +1136,6 @@ class MetalOut {
 
     // Reset bindless state
     bindlessSamplers = new Map();
-    bindlessSamplersCount = 0;
 
     // Reset shader type flags
     isVertex = false;
@@ -1357,6 +1350,7 @@ class MetalOut {
           addType(v.type);
           add(" ");
           add(varName(v));
+          if (Tools.hasQualifier(v, Flat)) add(" [[flat]]");
           add(";\n");
         }
       }
@@ -1374,6 +1368,14 @@ class MetalOut {
           add(" [[color(" + colorIndex + ")]];\n");
           colorIndex++;
         }
+        add("};\n\n");
+      }
+
+      final shaderHasBindless = scanForGlobal(f.expr, ResolveSampler);
+      if (shaderHasBindless) {
+        add("struct IndexedTextures {\n");
+        add("  array<texture2d<float>, 4096> images [[id(0)]];\n");
+        add("  array<sampler, 32> samplers [[id(4096)]];\n");
         add("};\n\n");
       }
 
@@ -1433,27 +1435,11 @@ class MetalOut {
         }
       }
 
-      // Check if shader uses bindless texturing (TTextureHandle type)
-      var shaderHasBindless = false;
-      for (v in s.vars) {
-        switch (v.type) {
-          case TTextureHandle:
-            shaderHasBindless = true;
-            break;
-          default:
-        }
+      if (textureIndex > 0) {
+        add(", array<sampler, " + textureIndex + "> fragmentSamplers [[sampler(0)]]");
       }
-
-      // Second pass: add samplers
-      var samplerCount = textureIndex;
-      if (shaderHasBindless && samplerCount < 1) samplerCount = 1; // Need at least 1 sampler for bindless
-      if (samplerCount > 0) {
-        add(", array<sampler, " + samplerCount + "> fragmentSamplers [[sampler(0)]]");
-      }
-
-      // Add bindless texture array
       if (shaderHasBindless) {
-        add(", array<texture2d<float>, 96> bindlessTextures [[texture(16)]]");
+        add(", constant IndexedTextures& indexedTextures [[buffer(30)]]");
       }
 
       // Third pass: add non-texture buffers
