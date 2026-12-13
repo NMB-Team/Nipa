@@ -5,7 +5,6 @@
 -lib castle
 -lib hxbit
 -lib bael
--lib hlopenal
 
 --macro include('h3d')
 --macro include('h2d',true,['h2d.domkit'])

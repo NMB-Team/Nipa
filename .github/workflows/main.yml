@@ -30,7 +30,6 @@ jobs:
           haxelib git hide https://github.com/HeapsIO/hide --skip-dependencies
           haxelib git bael https://github.com/NMB-Team/bael --skip-dependencies
           haxelib git castle https://github.com/ncannasse/castle --skip-dependencies
-          haxelib git hlopenal https://github.com/NMB-Team/mintavm master libs/openal
       - name: Build all.hxml
         run: |
           haxe all.hxml
