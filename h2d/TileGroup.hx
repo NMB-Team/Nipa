@@ -123,13 +123,10 @@ class TileLayerContent extends h3d.prim.Primitive {
 		tmp[pos++] = b;
 		tmp[pos++] = a;
 
-		var x = x + t.dx, y = y + t.dy;
-		if( x < xMin ) xMin = x;
-		if( y < yMin ) yMin = y;
-		x += t.width;
-		y += t.height;
-		if( x > xMax ) xMax = x;
-		if( y > yMax ) yMax = y;
+		xMin = Math.min(xMin, Math.min(sx, sx + t.width));
+		yMin = Math.min(yMin, Math.min(sy, sy + t.height));
+		xMax = Math.max(xMax, Math.max(sx, sx + t.width));
+		yMax = Math.max(yMax, Math.max(sy, sy + t.height));
 
 		state.setTile(t);
 		state.add(4);
@@ -565,8 +562,15 @@ class TileLayerContent extends h3d.prim.Primitive {
 **/
 class TileGroup extends Drawable {
 
-	var content : TileLayerContent;
+	static inline var BLOCK_SHIFT = 10;
+	static inline var TILES_PER_BLOCK = 1 << BLOCK_SHIFT;
+
+	var blocks : Array<TileLayerContent>;
 	var curColor : h3d.Vector4;
+	var geometryBounds = new h2d.col.Bounds();
+	var drawViewport = new h2d.col.Bounds();
+	var tileCount = 0;
+	var committedCount = -1;
 
 	/**
 		The reference tile used as a Texture source to draw.
@@ -591,39 +595,46 @@ class TileGroup extends Drawable {
 		tile = t;
 		rangeMin = rangeMax = -1;
 		curColor = new h3d.Vector4(1, 1, 1, 1);
-		content = new TileLayerContent();
+		blocks = [];
 	}
 
 	override function getBoundsRec( relativeTo : Object, out : h2d.col.Bounds, forSize : Bool ) {
 		super.getBoundsRec(relativeTo, out, forSize);
-		addBounds(relativeTo, out, content.xMin, content.yMin, content.xMax - content.xMin, content.yMax - content.yMin);
+		if( tileCount > 0 )
+			addBounds(relativeTo, out, geometryBounds.xMin, geometryBounds.yMin, geometryBounds.width, geometryBounds.height);
 	}
 
 	/**
 		Clears all TileGroup contents and disposes allocated GPU memory.
 	**/
 	public function clear() : Void {
-		content.clear();
+		for( block in blocks ) block.dispose();
+		blocks.resize(0);
+		geometryBounds.empty();
+		tileCount = 0;
+		committedCount = -1;
+		invalidateCullingBounds();
 	}
 
 	/**
 		When new data is added, it's not automatically flushed to the GPU memory if it was already allocated
-		(when TileGroup is either rendered or received `Object.sync` call),
+		(when TileGroup is rendered),
 		in which case call `invalidate()` to force a refresh of the GPU data.
 	**/
 	public function invalidate() : Void {
-		content.dispose();
+		for( block in blocks ) block.dispose();
+		committedCount = -1;
 	}
 
 	/**
 		Returns the number of tiles added to the group.
 	**/
 	public function count() : Int {
-		return content.triCount() >> 1;
+		return committedCount < 0 ? tileCount : committedCount;
 	}
 
 	override function onRemove() {
-		content.dispose();
+		invalidate();
 		super.onRemove();
 	}
 
@@ -644,7 +655,9 @@ class TileGroup extends Drawable {
 		@param t The Tile to draw.
 	**/
 	public inline function add(x : Float, y : Float, t : h2d.Tile) {
-		content.add(x, y, curColor.x, curColor.y, curColor.z, curColor.w, t);
+		var block = nextBlock();
+		block.add(x, y, curColor.x, curColor.y, curColor.z, curColor.w, t);
+		extendGeometryBounds(block);
 	}
 
 	/**
@@ -658,7 +671,9 @@ class TileGroup extends Drawable {
 		@param t The Tile to draw.
 	**/
 	public inline function addColor( x : Float, y : Float, r : Float, g : Float, b : Float, a : Float, t : Tile) {
-		content.add(x, y, r, g, b, a, t);
+		var block = nextBlock();
+		block.add(x, y, r, g, b, a, t);
+		extendGeometryBounds(block);
 	}
 
 	/**
@@ -669,7 +684,9 @@ class TileGroup extends Drawable {
 		@param t The Tile to draw.
 	**/
 	public inline function addAlpha(x : Float, y : Float, a : Float, t : h2d.Tile) {
-		content.add(x, y, curColor.x, curColor.y, curColor.z, a, t);
+		var block = nextBlock();
+		block.add(x, y, curColor.x, curColor.y, curColor.z, a, t);
+		extendGeometryBounds(block);
 	}
 
 	/**
@@ -682,19 +699,36 @@ class TileGroup extends Drawable {
 		@param t The Tile to draw.
 	**/
 	public inline function addTransform(x : Float, y : Float, sx : Float, sy : Float, r : Float, t : Tile) {
-		content.addTransform(x, y, sx, sy, r, curColor, t);
+		var block = nextBlock();
+		block.addTransform(x, y, sx, sy, r, curColor, t);
+		extendGeometryBounds(block);
+	}
+
+	inline function nextBlock():TileLayerContent {
+		var block = blocks.length == 0 ? null : blocks[blocks.length - 1];
+		if( tileCount++ % TILES_PER_BLOCK == 0 ) {
+			var next = new TileLayerContent();
+			@:privateAccess if( block != null ) next.state.setTexture(block.state.currentTexture);
+			blocks.push(next);
+			block = next;
+		}
+		return block;
+	}
+
+	inline function extendGeometryBounds(block:TileLayerContent) {
+		geometryBounds.addPos(block.xMin, block.yMin);
+		geometryBounds.addPos(block.xMax, block.yMax);
+		invalidateCullingBounds();
 	}
 
 	override function draw(ctx:RenderContext) {
 		drawWith(ctx,this);
 	}
 
-	override function sync( ctx : RenderContext ) {
-		super.sync(ctx);
-		// On some mobile GPU, uploading while rendering does create a lot of stall.
-		// Let's make sure to force the upload before starting while we are still
-		// syncing our 2d scene.
-		if( visible ) content.flush();
+	override function getOwnCullingBounds(out:h2d.col.Bounds):Bool {
+		if( Type.getClass(this) != TileGroup ) return false;
+		if( tileCount > 0 ) out.addBounds(geometryBounds);
+		return true;
 	}
 
 	/**
@@ -709,14 +743,34 @@ class TileGroup extends Drawable {
 	@:allow(h2d)
 	@:dox(show)
 	public function drawWith( ctx:RenderContext, obj : Drawable ) {
-		var max = content.triCount();
-		if( max == 0 )
-			return;
-		if( !ctx.beginDrawBatchState(obj) ) return;
-		var min = rangeMin < 0 ? 0 : rangeMin * 2;
-		if( rangeMax > 0 && rangeMax < max * 2 ) max = rangeMax * 2;
-		#if sceneprof h3d.impl.SceneProf.mark(this); #end
-		content.doRender(ctx, min, max - min);
+		var count = count();
+		var min = rangeMin < 0 ? 0 : rangeMin;
+		var max = rangeMax > 0 ? hxd.Math.imin(rangeMax, count) : count;
+		if( max <= min ) return;
+
+		var cull = @:privateAccess obj.shaders == null && ctx.getCullingViewport(obj, drawViewport);
+		if( cull && (drawViewport.isEmpty() || !geometryBounds.intersects(drawViewport)) ) return;
+
+		var started = false;
+		for( index in (min >> BLOCK_SHIFT)...(((max - 1) >> BLOCK_SHIFT) + 1) ) {
+			var block = blocks[index];
+			if( cull && (block.xMax < drawViewport.xMin || block.xMin > drawViewport.xMax
+				|| block.yMax < drawViewport.yMin || block.yMin > drawViewport.yMax) )
+				continue;
+
+			if( !started ) {
+				if( !ctx.beginDrawBatchState(obj) ) return;
+				#if sceneprof h3d.impl.SceneProf.mark(this); #end
+				if( committedCount < 0 ) committedCount = tileCount;
+				started = true;
+			}
+
+			var offset = index * TILES_PER_BLOCK;
+			var start = hxd.Math.imax(0, min - offset);
+			var end = hxd.Math.imin(TILES_PER_BLOCK, max - offset);
+			var fullBlock = start == 0 && end * 4 == @:privateAccess block.state.totalCount;
+			block.doRender(ctx, start * 2, fullBlock ? -1 : (end - start) * 2);
+		}
 	}
 
 }

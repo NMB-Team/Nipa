@@ -191,7 +191,7 @@ class ScaleGrid extends h2d.TileGroup {
 			}
 		}
 
-		if( content.isEmpty() || tile != contentTile ) {
+		if( count() == 0 || tile != contentTile ) {
 			contentTile = tile;
 			needUpdate = true;
 		}
@@ -239,16 +239,16 @@ class ScaleGrid extends h2d.TileGroup {
 		// 4 corners
 		var t = tile.sub(0, 0, bl, bt);
 		t.scaleToSize(unscaledBl, unscaledBt);
-		content.addColor(0, 0, curColor, t);
+		add(0, 0, t);
 		t = tile.sub(tile.width - br, 0, br, bt);
 		t.scaleToSize(unscaledBr, unscaledBt);
-		content.addColor(width - unscaledBr, 0, curColor, t);
+		add(width - unscaledBr, 0, t);
 		t = tile.sub(0, tile.height - bb, bl, bb);
 		t.scaleToSize(unscaledBl, unscaledBb);
-		content.addColor(0, height-unscaledBb, curColor, t);
+		add(0, height-unscaledBb, t);
 		t = tile.sub(tile.width - br, tile.height - bb, br, bb);
 		t.scaleToSize(unscaledBr, unscaledBb);
-		content.addColor(width - unscaledBr, height - unscaledBb, curColor, t);
+		add(width - unscaledBr, height - unscaledBb, t);
 
 		var innerTileWidth = tile.width - (br + bl);
 		var innerTileHeight = tile.height - (bb + bt);
@@ -259,22 +259,22 @@ class ScaleGrid extends h2d.TileGroup {
 			// top
 			var t = tile.sub(bl, 0, innerTileWidth, bt);
 			t.scaleToSize(innerWidth, unscaledBt);
-			content.addColor(unscaledBl, 0, curColor, t);
+			add(unscaledBl, 0, t);
 
 			// bottom
 			var t = tile.sub(bl, tile.height - bb, innerTileWidth, bb);
 			t.scaleToSize(innerWidth, unscaledBb);
-			content.addColor(unscaledBl, innerHeight + unscaledBt, curColor, t);
+			add(unscaledBl, innerHeight + unscaledBt, t);
 
 			// left
 			var t = tile.sub(0, bt, bl, innerTileHeight);
 			t.scaleToSize(unscaledBl, innerHeight);
-			content.addColor(0, unscaledBt, curColor, t);
+			add(0, unscaledBt, t);
 
 			// right
 			var t = tile.sub(tile.width - br, bt, br, innerTileHeight);
 			t.scaleToSize(unscaledBr, innerHeight);
-			content.addColor(innerWidth + unscaledBl, unscaledBt, curColor, t);
+			add(innerWidth + unscaledBl, unscaledBt, t);
 		} else {
 			var unscaledInnerTileWidth = innerTileWidth * invScaleX;
 			var unscaledInnerTileHeight = innerTileHeight * invScaleY;
@@ -284,24 +284,24 @@ class ScaleGrid extends h2d.TileGroup {
 				// top
 				var t = tile.sub(bl, 0, innerTileWidth, bt);
 				t.scaleToSize(unscaledInnerTileWidth, unscaledBt);
-				content.addColor(unscaledBl + x * unscaledInnerTileWidth, 0, curColor, t);
+				add(unscaledBl + x * unscaledInnerTileWidth, 0, t);
 
 				// bottom
 				t = tile.sub(bl, tile.height - bb, innerTileWidth, bb);
 				t.scaleToSize(unscaledInnerTileWidth, unscaledBb);
-				content.addColor(unscaledBl + x * unscaledInnerTileWidth, height - unscaledBb, curColor, t);
+				add(unscaledBl + x * unscaledInnerTileWidth, height - unscaledBb, t);
 			}
 			var dx = innerWidth - rw * unscaledInnerTileWidth;
 			if( dx > 0 ) {
 				// top
 				var t =  tile.sub(bl, 0, dx / invScaleX, bt);
 				t.scaleToSize(dx, unscaledBt);
-				content.addColor(unscaledBl + rw * unscaledInnerTileWidth, 0, curColor, t);
+				add(unscaledBl + rw * unscaledInnerTileWidth, 0, t);
 
 				// bottom
 				t =  tile.sub(bl, tile.height - bb, dx / invScaleX, bb);
 				t.scaleToSize(dx, unscaledBb);
-				content.addColor(unscaledBl + rw * unscaledInnerTileWidth, height - unscaledBb, curColor, t);
+				add(unscaledBl + rw * unscaledInnerTileWidth, height - unscaledBb, t);
 			}
 
 			var rh = Std.int(innerHeight / unscaledInnerTileHeight);
@@ -309,31 +309,31 @@ class ScaleGrid extends h2d.TileGroup {
 				// left
 				var t = tile.sub(0, bt, bl, innerTileHeight);
 				t.scaleToSize(unscaledBl, unscaledInnerTileHeight);
-				content.addColor(0, unscaledBt + y * unscaledInnerTileHeight, curColor, t);
+				add(0, unscaledBt + y * unscaledInnerTileHeight, t);
 
 				// right
 				t = tile.sub(tile.width - br, bt, br, innerTileHeight);
 				t.scaleToSize(unscaledBr, unscaledInnerTileHeight);
-				content.addColor(width - unscaledBr, unscaledBt + y * unscaledInnerTileHeight, curColor, t);
+				add(width - unscaledBr, unscaledBt + y * unscaledInnerTileHeight, t);
 			}
 			var dy = innerHeight - rh * unscaledInnerTileHeight;
 			if( dy > 0 ) {
 				// left
 				var t = tile.sub(0, bt, bl, dy / invScaleY);
 				t.scaleToSize(unscaledBl, dy);
-				content.addColor(0, bt + rh * unscaledInnerTileHeight, curColor, t);
+				add(0, bt + rh * unscaledInnerTileHeight, t);
 
 				// right
 				t = tile.sub(tile.width - br, bt, br, dy / invScaleY);
 				t.scaleToSize(unscaledBr, dy);
-				content.addColor(width - unscaledBr, unscaledBt + rh * unscaledInnerTileHeight, curColor, t);
+				add(width - unscaledBr, unscaledBt + rh * unscaledInnerTileHeight, t);
 			}
 		}
 
 		if( !tileCenter ) {
 			var t = tile.sub(bl, bt, innerTileWidth, innerTileHeight);
 			t.scaleToSize(width - (unscaledBr + unscaledBl), height - (unscaledBt + unscaledBb));
-			content.addColor(unscaledBl, unscaledBt, curColor, t);
+			add(unscaledBl, unscaledBt, t);
 		}
 		else {
 			var unscaledInnerTileWidth = innerTileWidth * invScaleX;
@@ -343,26 +343,26 @@ class ScaleGrid extends h2d.TileGroup {
 			for( y in 0...rh )
 				for( x in 0...rw ) {
 					var t = tile.sub(bl, bt, unscaledInnerTileWidth, unscaledInnerTileHeight);
-					content.addColor(unscaledBl + x * unscaledInnerTileWidth, unscaledBt + y * unscaledInnerTileHeight, curColor, t);
+					add(unscaledBl + x * unscaledInnerTileWidth, unscaledBt + y * unscaledInnerTileHeight, t);
 				}
 
 			var dx = innerWidth - rw * unscaledInnerTileWidth;
 			if( dx > 0 ) {
 				for( y in 0...rh ) {
 					var t = tile.sub(bl, bt, dx, unscaledInnerTileHeight);
-					content.addColor(unscaledBl + rw * unscaledInnerTileWidth, unscaledBt + y * unscaledInnerTileHeight, curColor, t);
+					add(unscaledBl + rw * unscaledInnerTileWidth, unscaledBt + y * unscaledInnerTileHeight, t);
 				}
 			}
 			var dy = innerHeight - rh * unscaledInnerTileHeight;
 			if( dy > 0 ) {
 				for( x in 0...rw ) {
 					var t = tile.sub(bl, bt, unscaledInnerTileWidth, dy);
-					content.addColor(unscaledBl + x * unscaledInnerTileWidth, unscaledBt + rh * unscaledInnerTileHeight, curColor, t);
+					add(unscaledBl + x * unscaledInnerTileWidth, unscaledBt + rh * unscaledInnerTileHeight, t);
 				}
 			}
 			if( dx > 0 && dy > 0 ) {
 				var t = tile.sub(bl, bt, dx, dy);
-				content.addColor(unscaledBl + rw * unscaledInnerTileWidth, unscaledBt + rh * unscaledInnerTileHeight, curColor, t);
+				add(unscaledBl + rw * unscaledInnerTileWidth, unscaledBt + rh * unscaledInnerTileHeight, t);
 			}
 		}
 	}

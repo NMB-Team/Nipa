@@ -7,10 +7,16 @@ private typedef CameraStackEntry = ViewportStackEntry & {
 	camera: h2d.Camera
 };
 private typedef TargetStackEntry = ViewportStackEntry & {
-	t : h3d.mat.Texture, hasRZ : Bool, rzX:Float, rzY:Float, rzW:Float, rzH:Float
+	t : h3d.mat.Texture,
+	zone : RenderZoneStack
 };
 
-private typedef RenderZoneStack = { hasRZ:Bool, x:Float, y:Float, w:Float, h:Float };
+private typedef RenderZoneStack = {
+	active : Bool,
+	camera : Camera,
+	x : Float, y : Float, w : Float, h : Float,
+	px : Int, py : Int, pw : Int, ph : Int
+};
 private typedef FilterStack = { spr: h2d.Object, scaleX:Float, scaleY:Float };
 
 /**
@@ -119,12 +125,19 @@ class RenderContext extends h3d.impl.RenderContext {
 	var viewD : Float;
 	var viewX : Float;
 	var viewY : Float;
+	var drawOriginX = 0.;
+	var drawOriginY = 0.;
 
 	var hasRenderZone : Bool;
 	var renderX : Float;
 	var renderY : Float;
 	var renderW : Float;
 	var renderH : Float;
+	var zoneCamera : Camera;
+	var zonePixelX = 0;
+	var zonePixelY = 0;
+	var zonePixelW = 0;
+	var zonePixelH = 0;
 	var clipMinX = -1.;
 	var clipMinY = -1.;
 	var clipMaxX = 1.;
@@ -451,7 +464,7 @@ class RenderContext extends h3d.impl.RenderContext {
 
 		var entry = targetsStack[targetsStackIndex++];
 		if ( entry == null ) {
-			entry = { t: null, va: 0, vb: 0, vc: 0, vd: 0, vx: 0, vy: 0, hasRZ: false, rzX: 0, rzY: 0, rzW: 0, rzH: 0 };
+			entry = { t: null, va: 0, vb: 0, vc: 0, vd: 0, vx: 0, vy: 0, zone: newRenderZoneState() };
 			targetsStack.push(entry);
 		}
 		entry.t = curTarget;
@@ -461,11 +474,7 @@ class RenderContext extends h3d.impl.RenderContext {
 		entry.vd = viewD;
 		entry.vx = viewX;
 		entry.vy = viewY;
-		entry.hasRZ = hasRenderZone;
-		entry.rzX = renderX;
-		entry.rzY = renderY;
-		entry.rzW = renderW;
-		entry.rzH = renderH;
+		saveRenderZone(entry.zone);
 
 		if( width < 0 ) width = t == null ? scene.width : t.width;
 		if( height < 0 ) height = t == null ? scene.height : t.height;
@@ -520,7 +529,7 @@ class RenderContext extends h3d.impl.RenderContext {
 		baseShader.viewportA.set(viewA, viewC, viewX);
 		baseShader.viewportB.set(viewB * flipY, viewD * flipY, viewY * flipY);
 
-		if ( tinf.hasRZ ) setRZ(tinf.rzX, tinf.rzY, tinf.rzW, tinf.rzH);
+		restoreRenderZone(tinf.zone);
 	}
 
 	/**
@@ -530,23 +539,54 @@ class RenderContext extends h3d.impl.RenderContext {
 		`RenderContext.popRenderZone` should be called afterwards to clear render zone stack.
 	**/
 	public function pushRenderZone( x : Float, y : Float, w : Float, h : Float ) {
-		flush();
+		pushRZ(x, y, w, h, false);
+	}
 
-		var inf = renderZoneStack[renderZoneIndex++];
-		if ( inf == null ) {
-			inf = { hasRZ: hasRenderZone, x: renderX, y: renderY, w: renderW, h: renderH };
-			renderZoneStack[renderZoneIndex - 1] = inf;
-		} else if ( hasRenderZone ) {
-			inf.hasRZ = true;
-			inf.x = renderX;
-			inf.y = renderY;
-			inf.w = renderW;
-			inf.h = renderH;
-		} else {
-			inf.hasRZ = false;
+	static function newRenderZoneState():RenderZoneStack {
+		return { active: false, camera: null, x: 0, y: 0, w: 0, h: 0, px: 0, py: 0, pw: 0, ph: 0 };
+	}
+
+	function saveRenderZone(state:RenderZoneStack) {
+		state.active = hasRenderZone;
+		state.camera = zoneCamera;
+		state.x = renderX;
+		state.y = renderY;
+		state.w = renderW;
+		state.h = renderH;
+		state.px = zonePixelX;
+		state.py = zonePixelY;
+		state.pw = zonePixelW;
+		state.ph = zonePixelH;
+	}
+
+	function restoreRenderZone(state:RenderZoneStack) {
+		if( !state.active ) {
+			if( hasRenderZone ) clearRZ();
+			return;
 		}
 
-		setRZ(x, y, w, h);
+		hasRenderZone = true;
+		zoneCamera = state.camera;
+		state.camera = null;
+		renderX = state.x;
+		renderY = state.y;
+		renderW = state.w;
+		renderH = state.h;
+		var targetW = curTarget == null ? engine.width : curTarget.width;
+		var targetH = curTarget == null ? engine.height : curTarget.height;
+		applyRenderZone(state.px, state.py, state.pw, state.ph, targetW, targetH, false);
+	}
+
+	function pushRZ(x:Float, y:Float, w:Float, h:Float, intersect:Bool) {
+		flush();
+
+		var state = renderZoneStack[renderZoneIndex++];
+		if( state == null ) {
+			state = newRenderZoneState();
+			renderZoneStack[renderZoneIndex - 1] = state;
+		}
+		saveRenderZone(state);
+		setRZ(x, y, w, h, intersect && state.active);
 	}
 
 	/**
@@ -556,12 +596,7 @@ class RenderContext extends h3d.impl.RenderContext {
 		flush();
 
 		if (renderZoneIndex == 0) throw "Too many popRenderZone()";
-		var inf = renderZoneStack[--renderZoneIndex];
-		if (inf.hasRZ) {
-			setRZ(inf.x, inf.y, inf.w, inf.h);
-		} else {
-			clearRZ();
-		}
+		restoreRenderZone(renderZoneStack[--renderZoneIndex]);
 	}
 
 	public function getCurrentRenderZone( ?bounds : h2d.col.Bounds ) {
@@ -579,8 +614,8 @@ class RenderContext extends h3d.impl.RenderContext {
 		Used so that any call to the clipRenderZone respects the already set zone, and can't render outside of it.
 	**/
 	public function clipRenderZone( x : Float, y : Float, w : Float, h : Float ) {
-		if (!hasRenderZone) {
-			pushRenderZone( x, y, w, h );
+		if( !hasRenderZone || zoneCamera != currentCamera ) {
+			pushRZ(x, y, w, h, true);
 			return;
 		}
 
@@ -592,11 +627,12 @@ class RenderContext extends h3d.impl.RenderContext {
 		if (x2 < x) x2 = x;
 		if (y2 < y) y2 = y;
 
-		pushRenderZone( x, y, x2 - x, y2 - y );
+		pushRZ(x, y, x2 - x, y2 - y, true);
 	}
 
-	function setRZ( x : Float, y : Float, w : Float, h : Float ) {
+	function setRZ( x : Float, y : Float, w : Float, h : Float, intersect = false ) {
 		hasRenderZone = true;
+		zoneCamera = currentCamera;
 		renderX = x;
 		renderY = y;
 		renderW = w;
@@ -641,7 +677,7 @@ class RenderContext extends h3d.impl.RenderContext {
 				Std.int(x * scaleX + (viewX + 1) * halfW + 1e-10),
 				Std.int(y * scaleY + (viewY + 1) * halfH + 1e-10),
 				Std.int(w * scaleX + 1e-10),
-				Std.int(h * scaleY + 1e-10), targetW, targetH
+				Std.int(h * scaleY + 1e-10), targetW, targetH, intersect
 			);
 		} else {
 			// A rotating/shearing camera makes viewB/viewC != 0; a flipping one makes viewA/viewD < 0 (which the
@@ -661,12 +697,25 @@ class RenderContext extends h3d.impl.RenderContext {
 				Std.int(minX + 1e-10),
 				Std.int(minY + 1e-10),
 				Std.int(maxX - minX + 1e-10),
-				Std.int(maxY - minY + 1e-10), targetW, targetH
+				Std.int(maxY - minY + 1e-10), targetW, targetH, intersect
 			);
 		}
 	}
 
-	function applyRenderZone(x:Int, y:Int, w:Int, h:Int, targetW:Int, targetH:Int) {
+	function applyRenderZone(x:Int, y:Int, w:Int, h:Int, targetW:Int, targetH:Int, intersect:Bool) {
+		if( intersect ) {
+			var right = hxd.Math.imin(x + w, zonePixelX + zonePixelW);
+			var bottom = hxd.Math.imin(y + h, zonePixelY + zonePixelH);
+			x = hxd.Math.imax(x, zonePixelX);
+			y = hxd.Math.imax(y, zonePixelY);
+			w = hxd.Math.imax(0, right - x);
+			h = hxd.Math.imax(0, bottom - y);
+		}
+
+		zonePixelX = x;
+		zonePixelY = y;
+		zonePixelW = w;
+		zonePixelH = h;
 		engine.setRenderZone(x, y, w, h);
 
 		final sx = 2 / targetW;
@@ -681,6 +730,7 @@ class RenderContext extends h3d.impl.RenderContext {
 	inline function clearRZ() {
 		flush();
 		hasRenderZone = false;
+		zoneCamera = null;
 		engine.setRenderZone();
 	}
 
@@ -764,7 +814,16 @@ class RenderContext extends h3d.impl.RenderContext {
 			}
 		}
 		var buffers = shaderBuffers;
-		fillParams(buffers, compiledShader, currentShaders);
+		if( drawOriginX == 0 && drawOriginY == 0 ) {
+			fillParams(buffers, compiledShader, currentShaders);
+		} else {
+			var flip = curTarget == null ? -baseFlipY : -targetFlipY;
+			baseShader.viewportA.z = viewX + drawOriginX * viewA + drawOriginY * viewC;
+			baseShader.viewportB.z = (viewY + drawOriginX * viewB + drawOriginY * viewD) * flip;
+			fillParams(buffers, compiledShader, currentShaders);
+			baseShader.viewportA.z = viewX;
+			baseShader.viewportB.z = viewY * flip;
+		}
 		engine.selectMaterial(pass);
 		engine.uploadInstanceShaderBuffers(buffers);
 	}
@@ -789,8 +848,9 @@ class RenderContext extends h3d.impl.RenderContext {
 		if( onBeginDraw != null && !onBeginDraw(obj) ) return false;
 		beginDraw(obj, null, true);
 		setupColor(obj);
-		baseShader.absoluteMatrixA.set(obj.matA, obj.matC, obj.absX);
-		baseShader.absoluteMatrixB.set(obj.matB, obj.matD, obj.absY);
+		if( obj.shaders == null ) setDrawOrigin();
+		baseShader.absoluteMatrixA.set(obj.matA, obj.matC, obj.absX - drawOriginX);
+		baseShader.absoluteMatrixB.set(obj.matB, obj.matD, obj.absY - drawOriginY);
 		return true;
 	}
 
@@ -823,8 +883,7 @@ class RenderContext extends h3d.impl.RenderContext {
 	**/
 	@:access(h2d.Object)
 	public function isBoundsVisible(obj:Object, bounds:h2d.col.Bounds):Bool {
-		if( inFilter != null || baseShaderListTail != baseShaderList || onBeginDraw != null )
-			return true;
+		if( !canCullBounds() ) return true;
 
 		final a = obj.matA * viewA + obj.matB * viewC;
 		final b = obj.matA * viewB + obj.matB * viewD;
@@ -833,6 +892,50 @@ class RenderContext extends h3d.impl.RenderContext {
 		final x = obj.absX * viewA + obj.absY * viewC + viewX;
 		final y = obj.absX * viewB + obj.absY * viewD + viewY;
 		return visibleProjectedBounds(a, b, c, d, x, y, bounds.xMin, bounds.yMin, bounds.width, bounds.height);
+	}
+
+	@:allow(h2d.Object)
+	inline function canCullBounds() {
+		return inFilter == null && baseShaderListTail == baseShaderList && onBeginDraw == null;
+	}
+
+	@:allow(h2d.World)
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	@:access(h2d.Object)
+	function getCullingViewport(obj:Object, out:h2d.col.Bounds):Bool {
+		if( !canCullBounds() ) return false;
+		if( hasRenderZone && (zonePixelW <= 0 || zonePixelH <= 0) ) {
+			out.empty();
+			return true;
+		}
+
+		var a = obj.matA * viewA + obj.matB * viewC;
+		var b = obj.matA * viewB + obj.matB * viewD;
+		var c = obj.matC * viewA + obj.matD * viewC;
+		var d = obj.matC * viewB + obj.matD * viewD;
+		var tx = obj.absX * viewA + obj.absY * viewC + viewX;
+		var ty = obj.absX * viewB + obj.absY * viewD + viewY;
+		var det = a * d - b * c;
+		if( det == 0 || !Math.isFinite(det) ) return false;
+
+		// pad for raster rounding, matching the render-zone margin
+		var padX = 4. / (curTarget == null ? engine.width : curTarget.width);
+		var padY = 4. / (curTarget == null ? engine.height : curTarget.height);
+		var left = (hasRenderZone ? Math.max(-1. - padX, clipMinX) : -1. - padX) - tx;
+		var right = (hasRenderZone ? Math.min(1. + padX, clipMaxX) : 1. + padX) - tx;
+		var top = (hasRenderZone ? Math.max(-1. - padY, clipMinY) : -1. - padY) - ty;
+		var bottom = (hasRenderZone ? Math.min(1. + padY, clipMaxY) : 1. + padY) - ty;
+
+		out.empty();
+		if( left > right || top > bottom ) return true;
+
+		out.addPos((d * left - c * top) / det, (a * top - b * left) / det);
+		out.addPos((d * right - c * top) / det, (a * top - b * right) / det);
+		out.addPos((d * left - c * bottom) / det, (a * bottom - b * left) / det);
+		out.addPos((d * right - c * bottom) / det, (a * bottom - b * right) / det);
+
+		return Math.isFinite(out.xMin) && Math.isFinite(out.xMax) && Math.isFinite(out.yMin) && Math.isFinite(out.yMax);
 	}
 
 	inline function visibleProjectedBounds(a:Float, b:Float, c:Float, d:Float, x:Float, y:Float,
@@ -922,8 +1025,10 @@ class RenderContext extends h3d.impl.RenderContext {
 			#if sceneprof h3d.impl.SceneProf.mark(obj); #end
 			setupColor(obj);
 
-			var ax = obj.absX + tile.dx * obj.matA + tile.dy * obj.matC;
-			var ay = obj.absY + tile.dx * obj.matB + tile.dy * obj.matD;
+			setDrawOrigin();
+
+			var ax = (obj.absX - drawOriginX) + tile.dx * obj.matA + tile.dy * obj.matC;
+			var ay = (obj.absY - drawOriginY) + tile.dx * obj.matB + tile.dy * obj.matD;
 			var dx1 = tile.width * obj.matA, dy1 = tile.width * obj.matB;
 			var dx2 = tile.height * obj.matC, dy2 = tile.height * obj.matD;
 			var color = baseShader.color;
@@ -983,6 +1088,22 @@ class RenderContext extends h3d.impl.RenderContext {
 		return true;
 	}
 
+	function setDrawOrigin() {
+		if( inFilter != null || baseShaderListTail != baseShaderList || (Math.abs(viewX) < 4096 && Math.abs(viewY) < 4096) )
+			return;
+
+		// keep viewport-relative positions small before writing float32 vertices or uniforms
+		var det = viewA * viewD - viewB * viewC;
+		if( det == 0 || !Math.isFinite(det) ) return;
+
+		var x = (viewC * viewY - viewD * viewX) / det;
+		var y = (viewB * viewX - viewA * viewY) / det;
+		if( !Math.isFinite(x) || !Math.isFinite(y) ) return;
+
+		drawOriginX = x;
+		drawOriginY = y;
+	}
+
 	@:access(h2d.Drawable)
 	function beginDraw(	obj : h2d.Drawable, texture : h3d.mat.Texture, isRelative : Bool, hasUVPos = false ) {
 		var stride = 8;
@@ -1025,6 +1146,7 @@ class RenderContext extends h3d.impl.RenderContext {
 			currentShadersTail.next = obj.shaders;
 		}
 
+		drawOriginX = drawOriginY = 0.;
 		this.texture = texture;
 		this.stride = stride;
 		this.currentObj = obj;

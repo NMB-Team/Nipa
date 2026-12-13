@@ -184,13 +184,13 @@ class Camera {
 		Prepares RenderContext to render the camera contents and clips viewport if necessary. Should call `Camera.exit` afterwards.
 	**/
 	@:dox(hide) @:noCompletion public function enter( ctx : RenderContext ) {
-		ctx.pushCamera(this);
 		if ( clipViewport ) {
 			var old = ctx.inFilter;
 			ctx.inFilter = null;
-			ctx.pushRenderZone(viewX * scene.width, viewY * scene.height, viewW * scene.width, viewH * scene.height);
+			ctx.clipRenderZone(viewX * scene.width, viewY * scene.height, viewW * scene.width, viewH * scene.height);
 			ctx.inFilter = old;
 		}
+		ctx.pushCamera(this);
 	}
 
 	/**
@@ -199,13 +199,13 @@ class Camera {
 		Causes RenderContext to restore the state prior to camera rendering. Should be called after `Camera.enter` when rendering is finished.
 	**/
 	@:dox(hide) @:noCompletion public function exit( ctx : RenderContext ) {
+		ctx.popCamera();
 		if ( clipViewport ) {
 			var old = ctx.inFilter;
 			ctx.inFilter = null;
 			ctx.popRenderZone();
 			ctx.inFilter = old;
 		}
-		ctx.popCamera();
 	}
 
 	/**
@@ -252,8 +252,8 @@ class Camera {
 			absX = -(x * matA + y * matC) + (scene.width * anchorX * viewW) + scene.width * viewX;
 			absY = -(x * matB + y * matD) + (scene.height * anchorY * viewH) + scene.height * viewY;
 			if (this.enableCameraRounding) {
-				absX = Math.round(absX);
-				absY = Math.round(absY);
+				absX = Math.ffloor(absX + 0.5);
+				absY = Math.ffloor(absY + 0.5);
 			}
 			invDet = 1 / (matA * matD - matB * matC);
 			posChanged = false;

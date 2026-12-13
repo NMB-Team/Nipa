@@ -167,6 +167,7 @@ class Drawable extends Object {
 	public function addShader<T:hxsl.Shader>( s : T ) : T {
 		if( s == null ) throw "Can't add null shader";
 		shaders = hxsl.ShaderList.addSort(s, shaders);
+		invalidateCullingBounds();
 		return s;
 	}
 
@@ -181,6 +182,7 @@ class Drawable extends Object {
 					shaders = cur.next;
 				else
 					prev.next = cur.next;
+				invalidateCullingBounds();
 				return true;
 			}
 			prev = cur;

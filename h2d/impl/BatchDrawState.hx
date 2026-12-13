@@ -110,21 +110,20 @@ class BatchDrawState {
 				state = state.next;
 			} while ( state != last );
 		} else {
-			if ( length == -1 ) length = toQuads(totalCount) - offset;
-			var caret = 0;
-			do {
-				stateLen = toQuads(state.count);
-				if ( caret + stateLen >= offset ) {
-					var stateMin = offset >= caret ? offset : caret;
-					var stateLen = length > stateLen ? stateLen : length;
+			var end = length < 0 ? toQuads(totalCount) : offset + length;
+			var cursor = 0;
+			while( state != last && cursor < end ) {
+				var next = cursor + toQuads(state.count);
+				var startTri = hxd.Math.imax(offset, cursor);
+				var endTri = hxd.Math.imin(end, next);
+				if( endTri > startTri ) {
 					ctx.swapTexture(state.texture);
-					engine.renderQuadBuffer(buffer, stateMin, stateLen);
-					length -= stateLen;
-					if ( length == 0 ) break;
+					engine.renderQuadBuffer(buffer, startTri, endTri - startTri);
 				}
-				caret += stateLen;
+
+				cursor = next;
 				state = state.next;
-			} while ( state != last );
+			}
 		}
 	}
 

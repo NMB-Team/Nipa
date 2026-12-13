@@ -270,6 +270,9 @@ class SpriteBatch extends Drawable {
 	var buffer : Null<h3d.Buffer>;
 	var state : BatchDrawState;
 	var empty : Bool;
+	var needsGeometry = true;
+	var fullGeometry = false;
+	var drawViewport = new h2d.col.Bounds();
 
 	/**
 		Create new SpriteBatch instance.
@@ -288,6 +291,7 @@ class SpriteBatch extends Drawable {
 		@param before When set, element will be added to the beginning of the element chain (rendered first). If `hasZOrder` is enabled, this is ignored.
 	**/
 	public function add(e:BatchElement, before=false) {
+		needsGeometry = true;
 		e.batch = this;
 
 		// If hasZOrder=true insert it in the correct spot in the linked list.
@@ -352,7 +356,7 @@ class SpriteBatch extends Drawable {
 	**/
 	public function clear() {
 		first = last = null;
-		flush();
+		needsGeometry = true;
 	}
 
 	/**
@@ -369,6 +373,7 @@ class SpriteBatch extends Drawable {
 		@param before The element to insert before
 	**/
 	public function insertBefore(e:BatchElement, before:BatchElement) {
+		needsGeometry = true;
 		e.batch = this;
 
 		if (first == null) { // List is likely empty
@@ -396,6 +401,7 @@ class SpriteBatch extends Drawable {
 		@param after The element to insert after.
 	**/
 	public function insertAfter(e:BatchElement, after:BatchElement) {
+		needsGeometry = true;
 		e.batch = this;
 		if (first == null) { // List is likely empty
 			first = last = e;
@@ -428,6 +434,7 @@ class SpriteBatch extends Drawable {
 				last = e.prev;
 		} else
 			e.next.prev = e.prev;
+		needsGeometry = true;
 		e.batch = null;
 	}
 
@@ -441,7 +448,7 @@ class SpriteBatch extends Drawable {
 				e = e.next;
 			}
 		}
-		flush();
+		needsGeometry = true;
 	}
 
 	override function getBoundsRec( relativeTo, out, forSize ) {
@@ -479,7 +486,7 @@ class SpriteBatch extends Drawable {
 		}
 	}
 
-	function flush() {
+	function flush(?viewport:h2d.col.Bounds) {
 		if( first == null ) return;
 
 		if( tmpBuf == null ) tmpBuf = new hxd.FloatBuffer();
@@ -508,6 +515,42 @@ class SpriteBatch extends Drawable {
 				state.add((pos - runStart) >> 3);
 				state.setTexture(texture);
 				runStart = pos;
+			}
+
+			var ca = 1., sa = 0.;
+			var x0, x1, y0, y1;
+			if( hasRotationScale ) {
+				ca = Math.cos(e.rotation);
+				sa = Math.sin(e.rotation);
+				x0 = t.dx * e.scaleX;
+				x1 = (t.dx + t.width) * e.scaleX;
+				y0 = t.dy * e.scaleY;
+				y1 = (t.dy + t.height) * e.scaleY;
+			} else {
+				x0 = e.x + t.dx;
+				x1 = x0 + t.width + 0.1;
+				y0 = e.y + t.dy;
+				y1 = y0 + t.height + 0.1;
+			}
+
+			if( viewport != null ) {
+				var left, right, top, bottom;
+				if( hasRotationScale ) {
+					left = e.x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
+					right = e.x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
+					top = e.y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
+					bottom = e.y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
+				} else {
+					left = Math.min(x0, x1);
+					right = Math.max(x0, x1);
+					top = Math.min(y0, y1);
+					bottom = Math.max(y0, y1);
+				}
+
+				if( right < viewport.xMin || left > viewport.xMax || bottom < viewport.yMin || top > viewport.yMax ) {
+					e = e.next;
+					continue;
+				}
 			}
 
 			if( pos + 32 > capacity ) {
@@ -577,16 +620,11 @@ class SpriteBatch extends Drawable {
 			}
 
 			if( hasRotationScale ) {
-				var ca = Math.cos(e.rotation), sa = Math.sin(e.rotation);
-				var x0 = t.dx * e.scaleX, x1 = (t.dx + t.width) * e.scaleX;
-				var y0 = t.dy * e.scaleY, y1 = (t.dy + t.height) * e.scaleY;
 				emit(x0 * ca - y0 * sa + e.x, y0 * ca + x0 * sa + e.y, t.u0, t.v0);
 				emit(x1 * ca - y0 * sa + e.x, y0 * ca + x1 * sa + e.y, t.u1, t.v1);
 				emit(x0 * ca - y1 * sa + e.x, y1 * ca + x0 * sa + e.y, t.u2c, t.v2c);
 				emit(x1 * ca - y1 * sa + e.x, y1 * ca + x1 * sa + e.y, t.u3, t.v3);
 			} else {
-				var x0 = e.x + t.dx, x1 = x0 + t.width + 0.1;
-				var y0 = e.y + t.dy, y1 = y0 + t.height + 0.1;
 				emit(x0, y0, t.u0, t.v0);
 				emit(x1, y0, t.u1, t.v1);
 				emit(x0, y1, t.u2c, t.v2c);
@@ -602,6 +640,9 @@ class SpriteBatch extends Drawable {
 		#end
 		state.add((pos - runStart) >> 3);
 		var bufferVertices = pos >> 3;
+		empty = bufferVertices == 0;
+		if( empty ) return;
+
 		if( buffer != null && !buffer.isDisposed() ) {
 			if( buffer.vertices >= bufferVertices ) {
 				buffer.uploadFloats(tmpBuf, 0, bufferVertices);
@@ -611,11 +652,8 @@ class SpriteBatch extends Drawable {
 			buffer = null;
 		}
 
-		empty = bufferVertices == 0;
-		if( bufferVertices > 0 ) {
-			buffer = hxd.impl.Allocator.get().ofSubFloats(tmpBuf, bufferVertices, hxd.BufferFormat.H2D, Dynamic);
-			bufferLoads += 1;
-		}
+		buffer = hxd.impl.Allocator.get().ofSubFloats(tmpBuf, bufferVertices, hxd.BufferFormat.H2D, Dynamic);
+		bufferLoads += 1;
 	}
 
 	override function draw( ctx : RenderContext ) {
@@ -624,9 +662,18 @@ class SpriteBatch extends Drawable {
 
 	@:allow(h2d)
 	function drawWith( ctx:RenderContext, obj : Drawable ) {
-		if( first == null || buffer == null || buffer.isDisposed() || empty ) return;
-		if( !ctx.beginDrawBatchState(obj) ) return;
-		var engine = ctx.engine;
+		if( first == null ) return;
+
+		var cull = obj == this && shaders == null && ctx.getCullingViewport(obj, drawViewport);
+		if( cull && drawViewport.isEmpty() ) return;
+
+		if( cull || needsGeometry || !fullGeometry || (buffer != null && buffer.isDisposed()) ) {
+			flush(cull ? drawViewport : null);
+			fullGeometry = !cull;
+			needsGeometry = false;
+		}
+
+		if( empty || buffer == null || !ctx.beginDrawBatchState(obj) ) return;
 		state.drawQuads(ctx, buffer);
 	}
 
@@ -670,5 +717,6 @@ class SpriteBatch extends Drawable {
 			buffer = null;
 		}
 		state.clear();
+		needsGeometry = true;
 	}
 }
