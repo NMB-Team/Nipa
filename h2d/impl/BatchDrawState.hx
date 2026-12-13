@@ -173,6 +173,46 @@ class BatchDrawState {
 	}
 
 
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	function drawInstances(ctx:RenderContext, stream:QuadInstances, mode:Int, ?data:hxd.FloatBuffer, start = 0, end = -1) {
+		var cursor = 0;
+		var state = head;
+		var last = tail.next;
+		if( end < 0 ) end = totalCount >> 2;
+
+		var limit = data == null ? end : QuadInstances.uploadLimit(ctx.engine, end);
+		var uploadStart = 0;
+		var uploadEnd = end;
+		if( data != null ) {
+			uploadEnd = limit;
+			stream.upload(ctx.engine, data, uploadEnd, mode);
+		}
+
+		while( state != last && cursor < end ) {
+			var next = cursor + (state.count >> 2);
+			var from = hxd.Math.imax(start, cursor);
+			var to = hxd.Math.imin(end, next);
+			if( from < to ) {
+				ctx.swapTexture(state.texture);
+				while( from < to ) {
+					if( from == uploadEnd ) {
+						uploadStart = uploadEnd;
+						uploadEnd = hxd.Math.imin(end, uploadStart + limit);
+						stream.upload(ctx.engine, data, uploadEnd - uploadStart, mode, uploadStart);
+					}
+
+					var length = hxd.Math.imin(to, uploadEnd) - from;
+					stream.draw(ctx.engine, mode, from - uploadStart, length);
+					from += length;
+				}
+			}
+
+			cursor = next;
+			state = state.next;
+		}
+	}
+
 	inline function get_currentTexture() return tail.texture;
 
 }

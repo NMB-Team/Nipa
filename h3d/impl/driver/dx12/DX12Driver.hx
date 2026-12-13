@@ -3768,7 +3768,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		currentVertexShader = currentShader;
 	}
 
+	override function supportsInstanceStreamOffsets() return true;
+
 	override function selectMultiBuffers(formats:hxd.BufferFormat.MultiFormat,buffers:Array<h3d.Buffer>) {
+		selectMultiBuffersOffset(formats, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset(formats:hxd.BufferFormat.MultiFormat,buffers:Array<h3d.Buffer>, lastStreamOffset:Int) {
 		var map = formats.resolveMapping(currentShader.format);
 		ensureVertexViews(map.length);
 		var views = tmp.vertexViewRefs;
@@ -3777,8 +3783,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			var inf = map[i];
 			final vbuf:BufferData = @:privateAccess buffers[inf.bufferIndex].vbuf;
 			var bview = vbuf.view;
-			v.bufferLocation = bview.bufferLocation;
-			v.sizeInBytes = bview.sizeInBytes;
+			var offset = inf.bufferIndex == buffers.length - 1 ? lastStreamOffset : 0;
+			v.bufferLocation = offset == 0 ? bview.bufferLocation : bview.bufferLocation.offset(offset);
+			v.sizeInBytes = bview.sizeInBytes - offset;
 			v.strideInBytes = bview.strideInBytes;
 			transition(vbuf, VERTEX_AND_CONSTANT_BUFFER );
 			pipelineBuilder.setBuffer(i, inf, v.strideInBytes);

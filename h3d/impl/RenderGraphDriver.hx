@@ -119,8 +119,14 @@ class RenderGraphDriver extends Driver {
 		d.selectBuffer(buffer);
 	}
 
+	override function supportsInstanceStreamOffsets() return @:privateAccess d.supportsInstanceStreamOffsets();
+
 	override function selectMultiBuffers( formats : hxd.BufferFormat.MultiFormat, buffers : Array<Buffer> ) {
-		d.selectMultiBuffers(formats,buffers);
+		selectMultiBuffersOffset(formats, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset( formats : hxd.BufferFormat.MultiFormat, buffers : Array<Buffer> , lastStreamOffset:Int) {
+		@:privateAccess d.selectMultiBuffersOffset(formats, buffers, lastStreamOffset);
 	}
 
 	override function draw( ibuf : h3d.Buffer, startIndex : Int, ntriangles : Int ) {

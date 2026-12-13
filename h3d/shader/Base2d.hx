@@ -8,6 +8,10 @@ class Base2d extends hxsl.Shader {
 			var position : Vec2;
 			var uv : Vec2;
 			var color : Vec4;
+			@perInstance var quadRect : Vec4;
+			@perInstance var quadBasis : Vec3;
+			@perInstance var quadUV : Vec4;
+			@perInstance var quadColor : Vec4;
 		};
 
 		var output : {
@@ -28,6 +32,8 @@ class Base2d extends hxsl.Shader {
 		var textureColor : Vec4;
 		@var var calculatedUV : Vec2;
 
+		@const var instanced : Bool;
+		@const var fullInstance : Bool;
 		@const var isRelative : Bool;
 		@param var color : Vec4;
 		@param var absoluteMatrixA : Vec3;
@@ -46,15 +52,34 @@ class Base2d extends hxsl.Shader {
 		var outputPosition : Vec4;
 
 		function __init__() {
-			spritePosition = vec4(input.position, zValue, 1);
+			if( instanced ) {
+				var xy = input.position;
+				var uvCorner = xy;
+				var pos : Vec2;
+				if( fullInstance ) {
+					pos = input.quadRect.xy + xy * input.quadRect.zw + xy.yx * input.quadBasis.xy;
+					if( input.quadBasis.z != 0. ) uvCorner = xy.yx;
+				} else {
+					pos = input.quadRect.xy + xy * vec2(abs(input.quadRect.z), input.quadRect.w);
+					if( input.quadRect.z < 0. ) uvCorner = xy.yx;
+				}
+				spritePosition = vec4(pos, zValue, 1);
+				calculatedUV = vec2(
+					uvCorner.x == 0. ? input.quadUV.x : input.quadUV.z,
+					uvCorner.y == 0. ? input.quadUV.y : input.quadUV.w
+				);
+				pixelColor = isRelative ? color * input.quadColor : input.quadColor;
+			} else {
+				spritePosition = vec4(input.position, zValue, 1);
+				calculatedUV = hasUVPos ? input.uv * uvPos.zw + uvPos.xy : input.uv;
+				pixelColor = isRelative ? color * input.color : input.color;
+			}
 			if( isRelative ) {
 				absolutePosition.x = vec3(spritePosition.xy,1).dot(absoluteMatrixA);
 				absolutePosition.y = vec3(spritePosition.xy,1).dot(absoluteMatrixB);
 				absolutePosition.zw = spritePosition.zw;
 			} else
 				absolutePosition = spritePosition;
-			calculatedUV = hasUVPos ? input.uv * uvPos.zw + uvPos.xy : input.uv;
-			pixelColor = isRelative ? color * input.color : input.color;
 			textureColor = texture.get(calculatedUV);
 			#if texture_filtering
 			if( runtimeMipMapFilter > 0.0 ) {

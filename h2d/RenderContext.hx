@@ -1,5 +1,7 @@
 package h2d;
 
+import h2d.impl.QuadInstances;
+
 private typedef ViewportStackEntry = {
 	va : Float, vb : Float, vc : Float, vd : Float, vx : Float, vy : Float
 };
@@ -88,6 +90,10 @@ class RenderContext extends h3d.impl.RenderContext {
 	public var currentCamera(default, null): Null<h2d.Camera> = null;
 
 	var buffer = new hxd.FloatBuffer();
+	var quadInstances : QuadInstances;
+	var instanceScratch = new hxd.FloatBuffer();
+	var instanceMode = 0;
+	var canInstance : Bool;
 	var bufPos = 0;
 	var uploadBuffer : h3d.Buffer;
 	var uploadVertex = 0;
@@ -184,6 +190,7 @@ class RenderContext extends h3d.impl.RenderContext {
 
 	override function dispose() {
 		super.dispose();
+		if( quadInstances != null ) quadInstances.dispose();
 		if( fixedBuffer != null ) fixedBuffer.dispose();
 		if( uploadBuffer != null ) uploadBuffer.dispose();
 	}
@@ -198,6 +205,11 @@ class RenderContext extends h3d.impl.RenderContext {
 		currentObj = null;
 		bufPos = 0;
 		stride = 0;
+		#if nipa_no_2d_instancing
+		canInstance = false;
+		#else
+		canInstance = engine.driver.supportsInstanceStreamOffsets() && engine.driver.hasFeature(InstancedRendering);
+		#end
 		viewA = scene.viewportA;
 		viewB = 0;
 		viewC = 0;
@@ -762,6 +774,15 @@ class RenderContext extends h3d.impl.RenderContext {
 	public function flush() {
 		if( bufPos == 0 ) return;
 		beforeDraw();
+		if( instanceMode != 0 ) {
+			var count = Std.int(bufPos / stride);
+			quadInstances.upload(engine, buffer, count, instanceMode);
+			quadInstances.draw(engine, instanceMode, 0, count);
+			bufPos = 0;
+			texture = null;
+			return;
+		}
+
 		var nverts = Std.int(bufPos / stride);
 
 		#if (bael && gfx_vulkan)
@@ -845,8 +866,22 @@ class RenderContext extends h3d.impl.RenderContext {
 	**/
 	@:access(h2d.Drawable)
 	public function beginDrawBatchState( obj : h2d.Drawable ) {
-		if( onBeginDraw != null && !onBeginDraw(obj) ) return false;
-		beginDraw(obj, null, true);
+		return prepareBatch(obj, 0);
+	}
+
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	@:access(h2d.Drawable)
+	inline function supportsInstances(obj:Drawable) {
+		return canInstance && obj.shaders == null && baseShaderListTail == baseShaderList;
+	}
+
+	@:allow(h2d.SpriteBatch)
+	@:allow(h2d.TileGroup)
+	@:access(h2d.Drawable)
+	function prepareBatch(obj:Drawable, mode:Int, notify = true) {
+		if( notify && onBeginDraw != null && !onBeginDraw(obj) ) return false;
+		beginDraw(obj, null, true, false, mode);
 		setupColor(obj);
 		if( obj.shaders == null ) setDrawOrigin();
 		baseShader.absoluteMatrixA.set(obj.matA, obj.matC, obj.absX - drawOriginX);
@@ -1020,8 +1055,12 @@ class RenderContext extends h3d.impl.RenderContext {
 		if( onBeginDraw != null && !onBeginDraw(obj) ) return false;
 
 		if( obj.shaders == null && baseShaderListTail == baseShaderList ) {
-			if( bufPos == MAX_BATCH_FLOATS ) flush();
-			beginDraw(obj, tile.getTexture(), false);
+			var mode = canInstance
+				? (obj.matB == 0 && obj.matC == 0 ? QuadInstances.COMPACT : QuadInstances.AFFINE)
+				: 0;
+			var limit = mode == 0 ? MAX_BATCH_FLOATS : 4096 * QuadInstances.format(mode).stride;
+			if( bufPos == limit ) flush();
+			beginDraw(obj, tile.getTexture(), false, false, mode);
 			#if sceneprof h3d.impl.SceneProf.mark(obj); #end
 			setupColor(obj);
 
@@ -1033,6 +1072,13 @@ class RenderContext extends h3d.impl.RenderContext {
 			var dx2 = tile.height * obj.matC, dy2 = tile.height * obj.matD;
 			var color = baseShader.color;
 			var pos = bufPos;
+			if( mode != 0 ) {
+				buffer.grow(pos + stride);
+				bufPos = QuadInstances.write(buffer, pos, mode, tile, ax, ay, dx1, dy2, dx2, dy1,
+					color.r, color.g, color.b, color.a);
+				return true;
+			}
+
 			buffer.grow(pos + 4 * 8);
 
 			inline function emit(x:Float, y:Float, u:Float, v:Float) {
@@ -1105,8 +1151,8 @@ class RenderContext extends h3d.impl.RenderContext {
 	}
 
 	@:access(h2d.Drawable)
-	function beginDraw(	obj : h2d.Drawable, texture : h3d.mat.Texture, isRelative : Bool, hasUVPos = false ) {
-		var stride = 8;
+	function beginDraw(	obj : h2d.Drawable, texture : h3d.mat.Texture, isRelative : Bool, hasUVPos = false, mode = 0 ) {
+		var stride = mode == 0 ? 8 : QuadInstances.format(mode).stride;
 		var smooth = obj.smooth == null ? defaultSmooth : (obj.smooth:Bool);
 		var wrap = obj.tileWrap && (obj.filter == null || inFilter != null);
 		var blend = obj.blendMode;
@@ -1129,10 +1175,14 @@ class RenderContext extends h3d.impl.RenderContext {
 			if( @:privateAccess s.instance != prevInst )
 				shaderChanged = true;
 		}
-		if( objShaders != null || curShaders != null || baseShader.isRelative != isRelative || baseShader.hasUVPos != hasUVPos || baseShader.killAlpha != killAlpha )
+		if( objShaders != null || curShaders != null || baseShader.isRelative != isRelative || baseShader.hasUVPos != hasUVPos || baseShader.killAlpha != killAlpha || instanceMode != mode )
 			shaderChanged = true;
 		if( shaderChanged ) {
 			flush();
+			instanceMode = mode;
+			baseShader.instanced = mode != 0;
+			baseShader.fullInstance = mode == QuadInstances.AFFINE;
+			if( mode != 0 && quadInstances == null ) quadInstances = new QuadInstances();
 			baseShader.hasUVPos = hasUVPos;
 			baseShader.isRelative = isRelative;
 			baseShader.killAlpha = killAlpha;
