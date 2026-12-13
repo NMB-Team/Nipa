@@ -1426,7 +1426,13 @@ class DX11Driver extends h3d.impl.driver.Driver {
 			DX11Commands.iaSetVertexBuffers(start, max - start + 1, currentVBuffers.getRef().offset(start), hl.Bytes.getArray(strides).offset(start << 2), hl.Bytes.getArray(offsets).offset(start << 2));
 	}
 
+	override function supportsInstanceStreamOffsets() return true;
+
 	override function selectMultiBuffers(formats:hxd.BufferFormat.MultiFormat,buffers:Array<Buffer>) {
+		selectMultiBuffersOffset(formats, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset(formats:hxd.BufferFormat.MultiFormat,buffers:Array<Buffer>, lastStreamOffset:Int) {
 		if( hasDeviceError ) return;
 		var layout = currentShader.layouts.get(-formats.uid-1);
 		if( layout == null ) {
@@ -1442,10 +1448,11 @@ class DX11Driver extends h3d.impl.driver.Driver {
 		for( i in 0...map.length ) {
 			var inf = map[i];
 			var buf = buffers[inf.bufferIndex];
-			if( currentVBuffers[i] != buf.vbuf || offsets[i] != inf.offset || strides[i] != buf.format.strideBytes ) {
+			var offset = inf.offset + (inf.bufferIndex == buffers.length - 1 ? lastStreamOffset : 0);
+			if( currentVBuffers[i] != buf.vbuf || offsets[i] != offset || strides[i] != buf.format.strideBytes ) {
 				currentVBuffers[i] = buf.vbuf;
 				strides[i] = buf.format.strideBytes;
-				offsets[i] = inf.offset;
+				offsets[i] = offset;
 				if( start < 0 ) start = i;
 				max = i;
 			}

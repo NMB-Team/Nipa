@@ -2,6 +2,7 @@ package h2d;
 
 import h2d.RenderContext;
 import h2d.impl.BatchDrawState;
+import h2d.impl.QuadInstances;
 
 /**
 	TileGroup internal class for batched quad geometry rendering.
@@ -549,6 +550,110 @@ class TileLayerContent extends h3d.prim.Primitive {
 
 }
 
+private class TileGroupBlock {
+	public var xMin = Math.POSITIVE_INFINITY;
+	public var yMin = Math.POSITIVE_INFINITY;
+	public var xMax = Math.NEGATIVE_INFINITY;
+	public var yMax = Math.NEGATIVE_INFINITY;
+	public var state = new BatchDrawState();
+	public var mode(default, null) = QuadInstances.COMPACT;
+
+	var records = new hxd.FloatBuffer();
+	var buffer : h3d.Buffer;
+	var instanceBuffer : h3d.Buffer;
+
+	public function new() {}
+
+	public function add(x:Float, y:Float, dx:Float, dy:Float, crossX:Float, crossY:Float,
+			r:Float, g:Float, b:Float, a:Float, tile:Tile) {
+		var count = state.totalCount >> 2;
+		if( mode == QuadInstances.COMPACT && (crossX != 0 || crossY != 0 || dx < 0 || dy < 0) ) {
+			// widen records in place so a transformed tile never splits the draw sequence
+			records.grow((count + 1) * 15);
+			var i = count;
+			while( i > 0 ) {
+				i--;
+				var from = i * 12;
+				var to = i * 15;
+				var width = records[from + 2];
+				var field = 12;
+				while( field > 0 ) {
+					field--;
+					records[to + field] = records[from + field];
+				}
+
+				records[to + 2] = Math.abs(width);
+				records[to + 12] = records[to + 13] = 0.;
+				records[to + 14] = width < 0 ? 1. : 0.;
+			}
+			mode = QuadInstances.AFFINE;
+		}
+
+		var stride = QuadInstances.format(mode).stride;
+		records.grow((count + 1) * stride);
+		QuadInstances.write(records, count * stride, mode, tile, x, y, dx, dy, crossX, crossY, r, g, b, a);
+
+		xMin = Math.min(xMin, x + Math.min(0., dx) + Math.min(0., crossX));
+		xMax = Math.max(xMax, x + Math.max(0., dx) + Math.max(0., crossX));
+		yMin = Math.min(yMin, y + Math.min(0., dy) + Math.min(0., crossY));
+		yMax = Math.max(yMax, y + Math.max(0., dy) + Math.max(0., crossY));
+
+		state.setTile(tile);
+		state.add(4);
+	}
+
+	public function draw(ctx:RenderContext, start:Int, end:Int, stream:QuadInstances) {
+		var count = state.totalCount >> 2;
+		if( stream != null ) {
+			var format = QuadInstances.format(mode);
+			if( instanceBuffer == null || instanceBuffer.isDisposed() || instanceBuffer.format != format ) {
+				if( instanceBuffer != null ) instanceBuffer.dispose();
+				instanceBuffer = h3d.Buffer.ofSubFloats(records, count, format);
+			}
+
+			stream.bind(instanceBuffer);
+			state.drawInstances(ctx, stream, mode, null, start, end);
+		} else {
+			if( buffer == null || buffer.isDisposed() ) {
+				var vertices = new hxd.FloatBuffer(count * 32);
+				var stride = QuadInstances.format(mode).stride;
+				var out = 0;
+				for( i in 0...count ) {
+					var p = i * stride;
+					var width = records[p + 2];
+					var affine = mode == QuadInstances.AFFINE;
+					var rotated = affine ? records[p + 14] != 0 : width < 0;
+					var dx = affine ? width : Math.abs(width);
+					var crossX = affine ? records[p + 12] : 0.;
+					var crossY = affine ? records[p + 13] : 0.;
+					for( corner in 0...4 ) {
+						var x = corner & 1;
+						var y = corner >> 1;
+						var u = rotated ? y : x;
+						var v = rotated ? x : y;
+						vertices[out++] = records[p] + dx * x + crossX * y;
+						vertices[out++] = records[p + 1] + records[p + 3] * y + crossY * x;
+						vertices[out++] = records[p + 4 + u * 2];
+						vertices[out++] = records[p + 5 + v * 2];
+						for( color in 8...12 ) vertices[out++] = records[p + color];
+					}
+				}
+
+				buffer = h3d.Buffer.ofFloats(vertices, hxd.BufferFormat.H2D);
+			}
+
+			var length = start == 0 && end == count ? -1 : (end - start) * 2;
+			state.drawQuads(ctx, buffer, start * 2, length);
+		}
+	}
+
+	public function dispose() {
+		if( buffer != null ) buffer.dispose();
+		if( instanceBuffer != null ) instanceBuffer.dispose();
+		buffer = instanceBuffer = null;
+	}
+}
+
 /**
 	A static Tile batch renderer.
 
@@ -565,7 +670,7 @@ class TileGroup extends Drawable {
 	static inline var BLOCK_SHIFT = 10;
 	static inline var TILES_PER_BLOCK = 1 << BLOCK_SHIFT;
 
-	var blocks : Array<TileLayerContent>;
+	var blocks : Array<TileGroupBlock>;
 	var curColor : h3d.Vector4;
 	var geometryBounds = new h2d.col.Bounds();
 	var drawViewport = new h2d.col.Bounds();
@@ -656,7 +761,7 @@ class TileGroup extends Drawable {
 	**/
 	public inline function add(x : Float, y : Float, t : h2d.Tile) {
 		var block = nextBlock();
-		block.add(x, y, curColor.x, curColor.y, curColor.z, curColor.w, t);
+		block.add(x + t.dx, y + t.dy, t.width, t.height, 0, 0, curColor.x, curColor.y, curColor.z, curColor.w, t);
 		extendGeometryBounds(block);
 	}
 
@@ -672,7 +777,7 @@ class TileGroup extends Drawable {
 	**/
 	public inline function addColor( x : Float, y : Float, r : Float, g : Float, b : Float, a : Float, t : Tile) {
 		var block = nextBlock();
-		block.add(x, y, r, g, b, a, t);
+		block.add(x + t.dx, y + t.dy, t.width, t.height, 0, 0, r, g, b, a, t);
 		extendGeometryBounds(block);
 	}
 
@@ -685,7 +790,7 @@ class TileGroup extends Drawable {
 	**/
 	public inline function addAlpha(x : Float, y : Float, a : Float, t : h2d.Tile) {
 		var block = nextBlock();
-		block.add(x, y, curColor.x, curColor.y, curColor.z, a, t);
+		block.add(x + t.dx, y + t.dy, t.width, t.height, 0, 0, curColor.x, curColor.y, curColor.z, a, t);
 		extendGeometryBounds(block);
 	}
 
@@ -700,22 +805,26 @@ class TileGroup extends Drawable {
 	**/
 	public inline function addTransform(x : Float, y : Float, sx : Float, sy : Float, r : Float, t : Tile) {
 		var block = nextBlock();
-		block.addTransform(x, y, sx, sy, r, curColor, t);
+		var ca = Math.cos(r), sa = Math.sin(r);
+		var dx = t.dx * sx, dy = t.dy * sy;
+		var w = t.width * sx, h = t.height * sy;
+		block.add(x + dx * ca - dy * sa, y + dx * sa + dy * ca, w * ca, h * ca, -h * sa, w * sa,
+			curColor.x, curColor.y, curColor.z, curColor.w, t);
 		extendGeometryBounds(block);
 	}
 
-	inline function nextBlock():TileLayerContent {
+	inline function nextBlock():TileGroupBlock {
 		var block = blocks.length == 0 ? null : blocks[blocks.length - 1];
 		if( tileCount++ % TILES_PER_BLOCK == 0 ) {
-			var next = new TileLayerContent();
-			@:privateAccess if( block != null ) next.state.setTexture(block.state.currentTexture);
+			var next = new TileGroupBlock();
+			if( block != null ) next.state.setTexture(block.state.currentTexture);
 			blocks.push(next);
 			block = next;
 		}
 		return block;
 	}
 
-	inline function extendGeometryBounds(block:TileLayerContent) {
+	inline function extendGeometryBounds(block:TileGroupBlock) {
 		geometryBounds.addPos(block.xMin, block.yMin);
 		geometryBounds.addPos(block.xMax, block.yMax);
 		invalidateCullingBounds();
@@ -751,25 +860,26 @@ class TileGroup extends Drawable {
 		var cull = @:privateAccess obj.shaders == null && ctx.getCullingViewport(obj, drawViewport);
 		if( cull && (drawViewport.isEmpty() || !geometryBounds.intersects(drawViewport)) ) return;
 
-		var started = false;
+		var activeMode = -1;
+		var canInstance = ctx.onBeginDraw == null && ctx.supportsInstances(obj);
 		for( index in (min >> BLOCK_SHIFT)...(((max - 1) >> BLOCK_SHIFT) + 1) ) {
 			var block = blocks[index];
 			if( cull && (block.xMax < drawViewport.xMin || block.xMin > drawViewport.xMax
 				|| block.yMax < drawViewport.yMin || block.yMin > drawViewport.yMax) )
 				continue;
 
-			if( !started ) {
-				if( !ctx.beginDrawBatchState(obj) ) return;
-				#if sceneprof h3d.impl.SceneProf.mark(this); #end
-				if( committedCount < 0 ) committedCount = tileCount;
-				started = true;
-			}
-
 			var offset = index * TILES_PER_BLOCK;
 			var start = hxd.Math.imax(0, min - offset);
 			var end = hxd.Math.imin(TILES_PER_BLOCK, max - offset);
-			var fullBlock = start == 0 && end * 4 == @:privateAccess block.state.totalCount;
-			block.doRender(ctx, start * 2, fullBlock ? -1 : (end - start) * 2);
+			var mode = canInstance && end - start >= QuadInstances.MIN_BATCH_SIZE ? block.mode : 0;
+			if( activeMode != mode ) {
+				if( !ctx.prepareBatch(obj, mode, activeMode < 0) ) return;
+				#if sceneprof if( activeMode < 0 ) h3d.impl.SceneProf.mark(this); #end
+				if( committedCount < 0 ) committedCount = tileCount;
+				activeMode = mode;
+			}
+
+			block.draw(ctx, start, end, mode == 0 ? null : @:privateAccess ctx.quadInstances);
 		}
 	}
 

@@ -2397,6 +2397,14 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		engine.drawCalls++;
 	}
 
+	function uploadQuadInstances(buffer:h3d.Buffer, data:hxd.FloatBuffer, start:Int, count:Int) {
+		var offset = 0;
+		var bytes = hl.Bytes.getArray(data.getNative()).offset(start * buffer.format.strideBytes);
+		@:privateAccess buffer.vbuf = uploadManager.uploadVertices(bytes,
+			count * buffer.format.strideBytes, offset);
+		return offset;
+	}
+
 	function selectVertexBuffer(format:hxd.BufferFormat, vbuf:VulkanBuffer, offset:Int) {
 		var layouts = vertexLayouts.get(currentShader);
 		if( layouts == null ) {
@@ -2439,7 +2447,13 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		}
 	}
 
+	override function supportsInstanceStreamOffsets() return true;
+
 	override function selectMultiBuffers( format : hxd.BufferFormat.MultiFormat, buffers : Array<h3d.Buffer> ) {
+		selectMultiBuffersOffset(format, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset( format : hxd.BufferFormat.MultiFormat, buffers : Array<h3d.Buffer>, lastStreamOffset:Int ) {
 		if( currentShader == null )
 			throw "A Vulkan shader must be selected before selecting Vulkan vertex buffers";
 		if( buffers.length == 0 )
@@ -2492,15 +2506,16 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			prepareVertexBuffer(vbuf);
 			currentVertexBuffers[binding.binding] = vbuf;
 			vertexBufferScratch[binding.binding] = vbuf.buffer;
-			vertexOffsetScratch[binding.binding] = (haxe.Int64.ofInt(0) : hl.I64);
-			if( boundVertexBuffers[binding.binding] != vbuf || boundVertexOffsets[binding.binding] != 0 )
+			final offset = binding.sourceBuffer == buffers.length - 1 ? lastStreamOffset : 0;
+			vertexOffsetScratch[binding.binding] = (haxe.Int64.ofInt(offset) : hl.I64);
+			if( boundVertexBuffers[binding.binding] != vbuf || boundVertexOffsets[binding.binding] != offset )
 				changed = true;
 		}
 		if( changed ) {
 			command.bindVertexBuffersNative(0, bindingCount, vertexBufferScratch, vertexOffsetScratch);
 			for( index in 0...bindingCount ) {
 				boundVertexBuffers[index] = currentVertexBuffers[index];
-				boundVertexOffsets[index] = 0;
+				boundVertexOffsets[index] = haxe.Int64.toInt(vertexOffsetScratch[index]);
 			}
 		}
 	}

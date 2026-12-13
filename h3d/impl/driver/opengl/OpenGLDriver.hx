@@ -1722,6 +1722,7 @@ class OpenGLDriver extends Driver {
 		gl.bufferSubData(GL.ARRAY_BUFFER, startVertex * stride, sub);
 		#end
 		gl.bindBuffer(GL.ARRAY_BUFFER, null);
+		curBuffer = null;
 	}
 
 	override function uploadBufferBytes( b : h3d.Buffer, startVertex : Int, vertexCount : Int, buf : haxe.io.Bytes, bufPos : Int ) {
@@ -1869,7 +1870,19 @@ class OpenGLDriver extends Driver {
 		}
 	}
 
+	override function supportsInstanceStreamOffsets() {
+		#if js
+		return glES >= 3;
+		#else
+		return true;
+		#end
+	}
+
 	override function selectMultiBuffers( format : hxd.BufferFormat.MultiFormat, buffers : Array<h3d.Buffer> ) {
+		selectMultiBuffersOffset(format, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset( format : hxd.BufferFormat.MultiFormat, buffers : Array<h3d.Buffer>, lastStreamOffset:Int ) {
 		var map = format.resolveMapping(curShader.format);
 		for( i => a in curShader.attribs ) {
 			var inf = map[i];
@@ -1884,7 +1897,7 @@ class OpenGLDriver extends Driver {
 			case F16: GL.HALF_FLOAT;
 			case S8: norm = true; GL.BYTE;
 			case U8: norm = true; GL.UNSIGNED_BYTE;
-			}, norm, b.format.strideBytes, inf.offset);
+			}, norm, b.format.strideBytes, inf.offset + (inf.bufferIndex == buffers.length - 1 ? lastStreamOffset : 0));
 			updateDivisor(a);
 		}
 	}

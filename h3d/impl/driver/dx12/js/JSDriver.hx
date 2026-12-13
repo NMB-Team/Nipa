@@ -3532,21 +3532,29 @@ class JSDriver extends h3d.impl.driver.Driver {
 		frame.commandList.iaSetVertexBuffers(0, currentShader.inputCount, views[0]);
 	}
 
+	override function supportsInstanceStreamOffsets() return true;
+
 	override function selectMultiBuffers(formats:hxd.BufferFormat.MultiFormat,buffers:Array<h3d.Buffer>) {
+		selectMultiBuffersOffset(formats, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset(formats:hxd.BufferFormat.MultiFormat,buffers:Array<h3d.Buffer>, lastStreamOffset:Int) {
 		var views = tmp.vertexViews;
 		var map = formats.resolveMapping(currentShader.format);
-				for( i in 0...map.length ) {
+		for( i in 0...map.length ) {
 			var v = views[i];
 			var inf = map[i];
 			var vbuf = @:privateAccess buffers[inf.bufferIndex].vbuf;
 			var bview = vbuf.view;
-			v.bufferLocation = bview.bufferLocation;
-			v.sizeInBytes = bview.sizeInBytes;
+			var offset = inf.bufferIndex == buffers.length - 1 ? lastStreamOffset : 0;
+			v.bufferLocation = offset == 0 ? bview.bufferLocation : bview.bufferLocation + offset;
+			v.sizeInBytes = bview.sizeInBytes - offset;
 			v.strideInBytes = bview.strideInBytes;
 			transition(vbuf, VERTEX_AND_CONSTANT_BUFFER );
 			pipelineBuilder.setBuffer(i, inf, v.strideInBytes);
 		}
 		frame.commandList.iaSetVertexBuffers(0, map.length, views[0]);
+		currentVertex = null;
 	}
 
 	static var CULL : Array<CullMode> = [NONE,BACK,FRONT,NONE];

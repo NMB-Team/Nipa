@@ -151,6 +151,14 @@ class Driver {
 	public function selectMultiBuffers( format : hxd.BufferFormat.MultiFormat, buffers : Array<h3d.Buffer> ) {
 	}
 
+	@:allow(h2d.RenderContext)
+	function supportsInstanceStreamOffsets() return false;
+
+	@:allow(h3d.Engine)
+	function selectMultiBuffersOffset(format:hxd.BufferFormat.MultiFormat, buffers:Array<h3d.Buffer>, lastStreamOffset:Int) {
+		selectMultiBuffers(format, buffers);
+	}
+
 	public function draw( ibuf : Buffer, startIndex : Int, ntriangles : Int ) {
 	}
 

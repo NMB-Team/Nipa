@@ -266,6 +266,16 @@ class Engine {
 		}
 	}
 
+	@:allow(h2d.impl.QuadInstances)
+	function renderInstancedStreams(format:hxd.BufferFormat.MultiFormat, buffers:Array<Buffer>, indexes:Indexes,
+			commands:h3d.impl.InstanceBuffer, byteOffset:Int) {
+		if( shaderFailed || indexes.isDisposed() || commands.commandCount == 0 ) return;
+
+		flushTarget();
+		driver.selectMultiBuffersOffset(format, buffers, byteOffset);
+		renderInstanced(indexes, commands);
+	}
+
 	public function renderInstanced( indexes : Indexes, commands : h3d.impl.InstanceBuffer ) {
 		if( shaderFailed || indexes.isDisposed() )
 			return;

@@ -2,6 +2,7 @@ package h2d;
 
 import h2d.RenderContext;
 import h2d.impl.BatchDrawState;
+import h2d.impl.QuadInstances;
 #if (hl && bael && nipa_native_sprite_jobs)
 import bael.internal.NativeJobs;
 #end
@@ -486,20 +487,23 @@ class SpriteBatch extends Drawable {
 		}
 	}
 
-	function flush(?viewport:h2d.col.Bounds) {
+	function flush(?viewport:h2d.col.Bounds, mode = 0, ?instanceData:hxd.FloatBuffer) {
 		if( first == null ) return;
 
-		if( tmpBuf == null ) tmpBuf = new hxd.FloatBuffer();
-		var tmp = tmpBuf;
+		if( mode == 0 && tmpBuf == null ) tmpBuf = new hxd.FloatBuffer();
+		var tmp = mode == 0 ? tmpBuf : instanceData;
 		var capacity = tmp.length;
 		var pos = 0;
 		var e = first;
 		var runStart = 0;
+		var activeTexture : h3d.mat.Texture = null;
+		var recordSize = mode == 0 ? 32 : QuadInstances.format(mode).stride;
+		var count = 0;
 		#if hl
 		var data = hl.Bytes.getArray(tmp.getNative());
 		#end
 		#if (hl && bael && nipa_native_sprite_jobs)
-		final nativeGeometry = hasRotationScale && NativeJobs.workers >= 0 && buffer != null && buffer.vertices >= 4096;
+		final nativeGeometry = mode == 0 && hasRotationScale && NativeJobs.workers >= 0 && buffer != null && buffer.vertices >= 4096;
 		#end
 		state.clear();
 
@@ -511,11 +515,7 @@ class SpriteBatch extends Drawable {
 
 			var t = e.t;
 			var texture = t.getTexture();
-			if( texture != null && texture != state.currentTexture ) {
-				state.add((pos - runStart) >> 3);
-				state.setTexture(texture);
-				runStart = pos;
-			}
+			if( texture != null ) activeTexture = texture;
 
 			var ca = 1., sa = 0.;
 			var x0, x1, y0, y1;
@@ -526,40 +526,60 @@ class SpriteBatch extends Drawable {
 				x1 = (t.dx + t.width) * e.scaleX;
 				y0 = t.dy * e.scaleY;
 				y1 = (t.dy + t.height) * e.scaleY;
+
+				if( viewport != null ) {
+					var left = e.x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
+					var right = e.x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
+					var top = e.y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
+					var bottom = e.y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
+					if( right < viewport.xMin || left > viewport.xMax || bottom < viewport.yMin || top > viewport.yMax ) {
+						e = e.next;
+						continue;
+					}
+				}
 			} else {
 				x0 = e.x + t.dx;
 				x1 = x0 + t.width + 0.1;
-				y0 = e.y + t.dy;
-				y1 = y0 + t.height + 0.1;
-			}
-
-			if( viewport != null ) {
-				var left, right, top, bottom;
-				if( hasRotationScale ) {
-					left = e.x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
-					right = e.x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
-					top = e.y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
-					bottom = e.y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
-				} else {
-					left = Math.min(x0, x1);
-					right = Math.max(x0, x1);
-					top = Math.min(y0, y1);
-					bottom = Math.max(y0, y1);
+				if( viewport != null && ((x0 < viewport.xMin && x1 < viewport.xMin) ||
+					(x0 > viewport.xMax && x1 > viewport.xMax)) ) {
+					e = e.next;
+					continue;
 				}
 
-				if( right < viewport.xMin || left > viewport.xMax || bottom < viewport.yMin || top > viewport.yMax ) {
+				y0 = e.y + t.dy;
+				y1 = y0 + t.height + 0.1;
+				if( viewport != null && ((y0 < viewport.yMin && y1 < viewport.yMin) ||
+					(y0 > viewport.yMax && y1 > viewport.yMax)) ) {
 					e = e.next;
 					continue;
 				}
 			}
 
-			if( pos + 32 > capacity ) {
-				capacity = pos + 32;
+			if( activeTexture != state.currentTexture ) {
+				state.add((count - runStart) * 4);
+				state.setTexture(activeTexture);
+				runStart = count;
+			}
+
+			if( pos + recordSize > capacity ) {
+				capacity = hxd.Math.imax(pos + recordSize, capacity << 1);
 				tmp.grow(capacity);
 				#if hl
 				// growing the float array can move its backing storage
 				data = hl.Bytes.getArray(tmp.getNative());
 				#end
+			}
+
+			count++;
+			if( mode != 0 ) {
+				if( hasRotationScale ) {
+					pos = QuadInstances.write(tmp, pos, mode, t, x0 * ca - y0 * sa + e.x, y0 * ca + x0 * sa + e.y,
+						(x1 - x0) * ca, (y1 - y0) * ca, (y0 - y1) * sa, (x1 - x0) * sa, e.r, e.g, e.b, e.a);
+				} else {
+					pos = QuadInstances.write(tmp, pos, mode, t, x0, y0, x1 - x0, y1 - y0, 0, 0, e.r, e.g, e.b, e.a);
+				}
+				e = e.next;
+				continue;
 			}
 
 			#if (hl && bael && nipa_native_sprite_jobs)
@@ -638,10 +658,11 @@ class SpriteBatch extends Drawable {
 		if( nativeGeometry && pos > 0 )
 			NativeJobs.buildSpriteGeometry(data, capacity << 2, pos >> 5, NativeJobs.workers);
 		#end
-		state.add((pos - runStart) >> 3);
-		var bufferVertices = pos >> 3;
-		empty = bufferVertices == 0;
-		if( empty ) return;
+		state.add((count - runStart) * 4);
+		empty = count == 0;
+		if( empty || mode != 0 ) return;
+
+		var bufferVertices = count * 4;
 
 		if( buffer != null && !buffer.isDisposed() ) {
 			if( buffer.vertices >= bufferVertices ) {
@@ -666,6 +687,28 @@ class SpriteBatch extends Drawable {
 
 		var cull = obj == this && shaders == null && ctx.getCullingViewport(obj, drawViewport);
 		if( cull && drawViewport.isEmpty() ) return;
+
+		var mode = 0;
+		if( ctx.supportsInstances(obj) && ctx.onBeginDraw == null ) {
+			var probe = first;
+			for( _ in 1...QuadInstances.MIN_BATCH_SIZE ) {
+				if( probe == null ) break;
+				probe = probe.next;
+			}
+			if( probe != null ) mode = hasRotationScale ? QuadInstances.AFFINE : QuadInstances.COMPACT;
+		}
+
+		if( mode != 0 ) {
+			ctx.flush();
+			var instanceData = @:privateAccess ctx.instanceScratch;
+			flush(cull ? drawViewport : null, mode, instanceData);
+			needsGeometry = true;
+			if( empty || !ctx.prepareBatch(obj, mode) ) return;
+
+			var stream = @:privateAccess ctx.quadInstances;
+			state.drawInstances(ctx, stream, mode, instanceData);
+			return;
+		}
 
 		if( cull || needsGeometry || !fullGeometry || (buffer != null && buffer.isDisposed()) ) {
 			flush(cull ? drawViewport : null);

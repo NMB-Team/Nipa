@@ -33,6 +33,7 @@ class MemoryManager {
 	final evictionHeap : Array<h3d.mat.Texture> = [];
 
 	var triIndexes16 : Indexes;
+	var unitQuad2D : h3d.Buffer;
 	var quadIndexes16 : Indexes;
 	var triIndexes32 : Indexes;
 	var quadIndexes32 : Indexes;
@@ -108,6 +109,16 @@ class MemoryManager {
 			triIndexes32.uploadBytes(bytes,0,sz);
 		}
 		return triIndexes32;
+	}
+
+	function get2DUnitQuad() {
+		if( unitQuad2D == null || unitQuad2D.isDisposed() ) {
+			var vertices = new hxd.FloatBuffer();
+			for( v in [0., 0., 1., 0., 0., 1., 1., 1.] )
+				vertices.push(v);
+			unitQuad2D = h3d.Buffer.ofFloats(vertices, h2d.impl.QuadInstances.unitFormat);
+		}
+		return unitQuad2D;
 	}
 
 	public function getQuadIndexes( vertices : Int ) {
@@ -365,6 +376,8 @@ class MemoryManager {
 
 	public function dispose() {
 		if( triIndexes16 != null ) triIndexes16.dispose();
+		if( unitQuad2D != null ) unitQuad2D.dispose();
+		unitQuad2D = null;
 		if( quadIndexes16 != null ) quadIndexes16.dispose();
 		if( triIndexes32 != null ) triIndexes32.dispose();
 		if( quadIndexes32 != null ) quadIndexes32.dispose();

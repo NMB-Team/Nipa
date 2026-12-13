@@ -80,6 +80,8 @@ class MetalDriver extends Driver {
 	var materialDeferred = false;
 	var boundTextures:Array<MetalHandle> = [];
 	var boundSamplers:Array<MetalHandle> = [];
+	var vertexStreamOffset:Int;
+	var boundStreamOffsets:Array<Int> = [];
 	var boundVertexStreams:Array<MetalHandle> = [];
 
 	function set_currentRenderEncoder(encoder:MetalHandle):MetalHandle {
@@ -93,6 +95,7 @@ class MetalDriver extends Driver {
 		boundTextures.resize(0);
 		boundSamplers.resize(0);
 		boundVertexStreams.resize(0);
+		boundStreamOffsets.resize(0);
 		renderLayout = encoder == null ? 0 : MetalNative.render_layout_id();
 		return currentRenderEncoder = encoder;
 	}
@@ -807,11 +810,18 @@ class MetalDriver extends Driver {
 		vertexBuffers = null;
 	}
 
+	override function supportsInstanceStreamOffsets() return true;
+
 	override function selectMultiBuffers(format:hxd.BufferFormat.MultiFormat, buffers:Array<h3d.Buffer>) {
+		selectMultiBuffersOffset(format, buffers, 0);
+	}
+
+	override function selectMultiBuffersOffset(format:hxd.BufferFormat.MultiFormat, buffers:Array<h3d.Buffer>, lastStreamOffset:Int) {
 		for (buffer in buffers)
 			if (buffer.vbuf == null) buffer.vbuf = allocBuffer(buffer);
 		multiFormat = format;
 		vertexBuffers = buffers;
+		vertexStreamOffset = lastStreamOffset;
 		vertexBuffer = null;
 	}
 
@@ -820,13 +830,14 @@ class MetalDriver extends Driver {
 			bindVertexStream(0, vertexBuffer.vbuf);
 		} else {
 			for (slot => buffer in vertexBuffers)
-				bindVertexStream(slot, buffer.vbuf);
+				bindVertexStream(slot, buffer.vbuf, slot == vertexBuffers.length - 1 ? vertexStreamOffset : 0);
 		}
 	}
 
-	function bindVertexStream(slot:Int, handle:MetalHandle) {
-		if (boundVertexStreams[slot] == handle) return;
-		MetalNative.set_vertex_buffer(currentRenderEncoder, handle, 0, slot);
+	function bindVertexStream(slot:Int, handle:MetalHandle, offset = 0) {
+		if (boundVertexStreams[slot] == handle && boundStreamOffsets[slot] == offset) return;
+		MetalNative.set_vertex_buffer(currentRenderEncoder, handle, offset, slot);
+		boundStreamOffsets[slot] = offset;
 		boundVertexStreams[slot] = handle;
 	}
 
