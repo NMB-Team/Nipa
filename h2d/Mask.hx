@@ -23,27 +23,16 @@ class Mask extends Object {
 	@:access(h2d.RenderContext)
 	public static function maskWith( ctx : RenderContext, object : Object, width : Int, height : Int, scrollX : Float = 0, scrollY : Float = 0) {
 
-		var x1 = object.absX + scrollX;
-		var y1 = object.absY + scrollY;
+		var ax = width * object.matA, ay = width * object.matB;
+		var bx = height * object.matC, by = height * object.matD;
 
-		var x2 = width * object.matA + height * object.matC + x1;
-		var y2 = width * object.matB + height * object.matD + y1;
-
-		var tmp;
-		if (x1 > x2) {
-			tmp = x1;
-			x1 = x2;
-			x2 = tmp;
-		}
-
-		if (y1 > y2) {
-			tmp = y1;
-			y1 = y2;
-			y2 = tmp;
-		}
+		var x1 = object.absX + scrollX + Math.min(0., ax) + Math.min(0., bx);
+		var y1 = object.absY + scrollY + Math.min(0., ay) + Math.min(0., by);
+		var w = Math.abs(ax) + Math.abs(bx);
+		var h = Math.abs(ay) + Math.abs(by);
 
 		ctx.flush();
-		ctx.clipRenderZone(x1, y1, x2-x1, y2-y1);
+		ctx.clipRenderZone(x1, y1, w, h);
 	}
 
 	/**

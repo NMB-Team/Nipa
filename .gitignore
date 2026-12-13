@@ -14,7 +14,4 @@ bin
 *.exe
 /shaders
 /tests/*
-!/tests/DX12Mipmaps.hx
-!/tests/dx12-mipmaps.hxml
-!/tests/dx12-mipmaps.md
 .DS_Store

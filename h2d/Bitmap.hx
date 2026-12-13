@@ -30,6 +30,10 @@ class Bitmap extends Drawable {
 	**/
 	public var height(default,set) : Null<Float>;
 
+	var watchedTile : Tile;
+	var nextCullingUser : Bitmap;
+	var prevCullingUser : Bitmap;
+
 	/**
 		Create a Bitmap with specified tile and parent object.
 		@param tile A Tile that should be rendered by this Bitmap.
@@ -66,9 +70,55 @@ class Bitmap extends Drawable {
 
 	function set_tile(t) {
 		if( tile == t ) return t;
+		unwatchTile();
 		tile = t;
 		onContentChanged();
 		return t;
+	}
+
+	override function getOwnCullingBounds(out:h2d.col.Bounds):Bool {
+		if( Type.getClass(this) != Bitmap || !allocated ) return false;
+
+		var t = tile;
+		if( t == null ) {
+			if( width != null || height != null ) return false;
+			out.set(0, 0, 5, 5);
+			return true;
+		}
+
+		if( watchedTile == null ) {
+			watchedTile = t;
+			nextCullingUser = t.cullingUsers;
+			if( nextCullingUser != null ) nextCullingUser.prevCullingUser = this;
+			t.cullingUsers = this;
+		}
+
+		var w = width != null ? width : height != null ? t.width * height / t.height : t.width;
+		var h = height != null ? height : width != null ? t.height * width / t.width : t.height;
+		out.addPos(t.dx, t.dy);
+		out.addPos(t.dx + w, t.dy + h);
+		return Math.isFinite(w) && Math.isFinite(h);
+	}
+
+	function unwatchTile() {
+		if( watchedTile == null ) return;
+
+		if( prevCullingUser == null ) watchedTile.cullingUsers = nextCullingUser;
+		else prevCullingUser.nextCullingUser = nextCullingUser;
+		if( nextCullingUser != null ) nextCullingUser.prevCullingUser = prevCullingUser;
+		prevCullingUser = nextCullingUser = null;
+		watchedTile = null;
+	}
+
+	override function onAdd() {
+		super.onAdd();
+		invalidateCullingBounds();
+	}
+
+	override function onRemove() {
+		unwatchTile();
+		invalidateCullingBounds();
+		super.onRemove();
 	}
 
 	override function draw( ctx : RenderContext ) {

@@ -24,6 +24,11 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	static var nullDrawable : h2d.Drawable;
 
 	var children : Array<Object>;
+	@:allow(h2d.World) var worldEntry : h2d.World.WorldEntry;
+	var cullingDirty = true;
+	var cullingKnown = false;
+	var cullingCache : h2d.col.Bounds;
+	var cullingBounds : h2d.col.Bounds;
 	/**
 		The parent container of this object.
 		See `Object.contentChanged` for more details.
@@ -278,6 +283,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	function set_filter(f : h2d.filter.Filter) {
 		if( filter != null && allocated ) filter.unbind(this);
 		filter = f;
+		invalidateCullingBounds();
 		if( f != null && allocated ) f.bind(this);
 		return f;
 	}
@@ -437,6 +443,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		if( visible == b )
 			return b;
 		visible = b;
+		if( parent != null && !parent.cullingDirty ) parent.invalidateCullingBounds();
 		onContentChanged();
 		return b;
 	}
@@ -470,6 +477,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		if( !allocated && s.allocated )
 			s.onRemove();
 		s.parent = this;
+		if( Std.isOfType(this, World) ) @:privateAccess (cast this : World).register(s);
 		s.parentContainer = parentContainer;
 		s.posChanged = true;
 		// ensure that proper alloc/delete is done if we change parent
@@ -490,6 +498,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	**/
 	@:dox(show)
 	inline function onContentChanged() {
+		invalidateCullingBounds();
 		if( parentContainer != null ) parentContainer.contentChanged(this);
 	}
 
@@ -644,6 +653,7 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		if( totalScale.x != scaleX || totalScale.y != scaleY ) {
 			@:bypassAccessor scaleX = totalScale.x;
 			@:bypassAccessor scaleY = totalScale.y;
+			cullingTransformChanged();
 			posChanged = true;
 		}
 
@@ -975,6 +985,108 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		}
 	}
 
+	/**
+		Sets the conservative local bounds of this object's own rendering.
+		Pass null to restore automatic bounds. Include all geometry and call
+		this again after resizing. Child bounds are combined automatically.
+	**/
+	public function setCullingBounds(bounds:h2d.col.Bounds) {
+		cullingBounds = bounds == null ? null : bounds.clone();
+		invalidateCullingBounds();
+	}
+
+	/** Invalidates cached rendering bounds after custom geometry changes. **/
+	@:dox(show)
+	function invalidateCullingBounds() {
+		var object = this;
+		while( object != null ) {
+			var entry = object.worldEntry;
+			if( entry != null ) {
+				var world : World = cast object.parent;
+				@:privateAccess world.queue(entry);
+			}
+
+			if( object.cullingDirty ) break;
+			object.cullingDirty = true;
+			object = object.parent;
+		}
+	}
+
+	inline function cullingTransformChanged() {
+		if( worldEntry != null ) {
+			var world : World = cast parent;
+			@:privateAccess world.queue(worldEntry);
+		}
+		if( parent != null && !parent.cullingDirty ) parent.invalidateCullingBounds();
+	}
+
+	/**
+		Reports conservative local bounds of this object's own rendering.
+		Return false if there are no safe bounds. Return true and leave the
+		bounds empty for a container that renders through its children only.
+	**/
+	@:dox(show)
+	function getOwnCullingBounds(out:h2d.col.Bounds):Bool {
+		return Type.getClass(this) == Object;
+	}
+
+	function refreshCullingBounds():Bool {
+		if( !cullingDirty ) return cullingKnown;
+
+		cullingDirty = false;
+		cullingKnown = false;
+
+		if( filter != null || (Std.isOfType(this, Drawable) && @:privateAccess (cast this : Drawable).shaders != null) )
+			return false;
+
+		if( cullingCache == null ) cullingCache = new h2d.col.Bounds();
+		var bounds = cullingCache;
+		bounds.empty();
+
+		if( cullingBounds != null ) bounds.addBounds(cullingBounds);
+		else if( !getOwnCullingBounds(bounds) ) return false;
+
+		for( child in children ) {
+			if( child.visible && !child.addCullingBounds(bounds) ) return false;
+		}
+
+		cullingKnown = bounds.isEmpty() || (Math.isFinite(bounds.xMin) && Math.isFinite(bounds.yMin)
+			&& Math.isFinite(bounds.xMax) && Math.isFinite(bounds.yMax));
+		return cullingKnown;
+	}
+
+	@:allow(h2d.World)
+	function addCullingBounds(out:h2d.col.Bounds):Bool {
+		if( !refreshCullingBounds() ) return false;
+		var bounds = cullingCache;
+		if( bounds.isEmpty() ) return true;
+
+		var sx = totalScale.x, sy = totalScale.y;
+		var x0 = bounds.xMin * sx, x1 = bounds.xMax * sx;
+		var y0 = bounds.yMin * sy, y1 = bounds.yMax * sy;
+
+		var left, right, top, bottom;
+		if( rotation == 0 ) {
+			left = x + Math.min(x0, x1);
+			right = x + Math.max(x0, x1);
+			top = y + Math.min(y0, y1);
+			bottom = y + Math.max(y0, y1);
+		} else {
+			var ca = Math.cos(rotation), sa = Math.sin(rotation);
+			left = x + Math.min(x0 * ca, x1 * ca) + Math.min(-y0 * sa, -y1 * sa);
+			right = x + Math.max(x0 * ca, x1 * ca) + Math.max(-y0 * sa, -y1 * sa);
+			top = y + Math.min(x0 * sa, x1 * sa) + Math.min(y0 * ca, y1 * ca);
+			bottom = y + Math.max(x0 * sa, x1 * sa) + Math.max(y0 * ca, y1 * ca);
+		}
+
+		if( !Math.isFinite(left) || !Math.isFinite(right) || !Math.isFinite(top) || !Math.isFinite(bottom) )
+			return false;
+
+		out.addPos(left, top);
+		out.addPos(right, bottom);
+		return true;
+	}
+
 	function drawRec( ctx : RenderContext ) {
 		if( !visible ) return;
 		// fallback in case the object was added during a sync() event and we somehow didn't update it
@@ -986,6 +1098,10 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 				c.posChanged = true;
 			posChanged = false;
 		}
+		if( (children.length != 0 || cullingBounds != null) && ctx.canCullBounds()
+			&& refreshCullingBounds() && !cullingCache.isEmpty() && !ctx.isBoundsVisible(this, cullingCache) )
+			return;
+
 		if( filter != null && filter.enable ) {
 			drawFilters(ctx);
 		} else {
@@ -1008,28 +1124,33 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 	}
 
 	inline function set_x(v) {
+		if( v != x ) cullingTransformChanged();
 		posChanged = true;
 		return x = v;
 	}
 
 	inline function set_y(v) {
+		if( v != y ) cullingTransformChanged();
 		posChanged = true;
 		return y = v;
 	}
 
 	inline function set_scaleX(v) {
+		if( v != scaleX ) cullingTransformChanged();
 		posChanged = true;
 		totalScale.x = v;
 		return scaleX = v;
 	}
 
 	inline function set_scaleY(v) {
+		if( v != scaleY ) cullingTransformChanged();
 		posChanged = true;
 		totalScale.y = v;
 		return scaleY = v;
 	}
 
 	inline function set_rotation(v) {
+		if( v != rotation ) cullingTransformChanged();
 		posChanged = true;
 		return rotation = v;
 	}
@@ -1158,10 +1279,12 @@ class Object #if (domkit && !domkit_heaps) implements domkit.Model<h2d.Object> #
 		o.rotation = rotation;
 		o.name = name;
 		o.visible = visible;
+		o.setCullingBounds(cullingBounds);
 		for( c in children ) {
 			var c = c.clone();
 			c.parent = o;
 			o.children.push(c);
+			if( Std.isOfType(o, World) ) @:privateAccess (cast o : World).register(c);
 		}
 		return o;
 	}

@@ -32,11 +32,38 @@ class Tile {
 	/**
 		Visual offset of the Tile along the X axis during rendering.
 	**/
-	public var dx : Float;
+	public var dx(default, set) : Float;
 	/**
 		Visual offset of the Tile along the Y axis during rendering.
 	**/
-	public var dy : Float;
+	public var dy(default, set) : Float;
+
+	#if !macro
+	@:allow(h2d.Bitmap)
+	var cullingUsers : Bitmap;
+	#end
+
+	function set_dx(v:Float):Float {
+		if( dx != v ) notifyCullingUsers();
+		return dx = v;
+	}
+
+	function set_dy(v:Float):Float {
+		if( dy != v ) notifyCullingUsers();
+		return dy = v;
+	}
+
+	function notifyCullingUsers() {
+		#if !macro
+		@:privateAccess {
+			var bitmap = cullingUsers;
+			while( bitmap != null ) {
+				bitmap.invalidateCullingBounds();
+				bitmap = bitmap.nextCullingUser;
+			}
+		}
+		#end
+	}
 	/**
 		Horizontal position of the Tile on the Texture.
 
@@ -255,6 +282,7 @@ class Tile {
 		Set the Tile size in the texture to the specified dimensions.
 	**/
 	public function setSize(w : Float, h : Float) : Void {
+		if( width != w || height != h ) notifyCullingUsers();
 		this.width = w;
 		this.height = h;
 		var tex = innerTex;
@@ -273,6 +301,7 @@ class Tile {
 		and can lead to unexpected results if not accounted for.
 	**/
 	public function scaleToSize( w : Float, h : Float ) : Void {
+		if( width != w || height != h ) notifyCullingUsers();
 		this.width = w;
 		this.height = h;
 	}
