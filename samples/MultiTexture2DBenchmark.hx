@@ -1,3 +1,5 @@
+//TARGETS=hl,hldx11,hldx12,hlvulkan
+
 import h3d.impl.driver.Query;
 
 @:access(h2d.SpriteBatch)

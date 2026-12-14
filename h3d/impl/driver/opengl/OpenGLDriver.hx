@@ -29,13 +29,13 @@ import bael.opengl.OpenGL;
 #if hl
 import bael.opengl.resource.BindlessTextures;
 import bael.opengl.resource.BindlessTextures.TextureFence;
-private typedef IndexedTextureView = { view:bael.opengl.resource.Textures.Texture, handle:h3d.mat.TextureHandle };
+import h3d.impl.driver.opengl.OpenGLTextureData.IndexedTextureView;
 #end
 private typedef Uniform = bael.opengl.shader.Shaders.Uniform;
 private typedef Program = bael.opengl.shader.Shaders.Program;
 private typedef GLShader = bael.opengl.shader.Shaders.Shader;
 private typedef Framebuffer = bael.opengl.render.Framebuffers.Framebuffer;
-private typedef Texture = { t : bael.opengl.resource.Textures.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int, ?uploadSizes : Map<Int, { width : Int, height : Int }> #if hl, ?indexedViews:Map<Int, IndexedTextureView>, ?immutable2D:Bool #end #if multidriver, driver : Driver #end };
+private typedef Texture = OpenGLTextureData;
 private typedef Query = h3d.impl.driver.Query;
 private typedef GlQuery = { q : bael.opengl.query.Queries.Query, kind : QueryKind };
 private typedef VertexArray = bael.opengl.vertex.VertexArrays.VertexArray;
