@@ -17,7 +17,7 @@ typedef Texture = h3d.impl.driver.dx12.resource.TextureData;
 #elseif (bael && gfx_dx11)
 typedef Texture = { res : bael.d3d11.resource.Resources.Resource, view : bael.d3d11.descriptor.ResourceViews.ShaderResourceView, ?depthView : bael.d3d11.descriptor.ResourceViews.DepthStencilView, ?readOnlyDepthView : bael.d3d11.descriptor.ResourceViews.DepthStencilView, ?writableStencilView : bael.d3d11.descriptor.ResourceViews.DepthStencilView, rt : Array<bael.d3d11.descriptor.ResourceViews.RenderTargetView>, ?views : Array<bael.d3d11.descriptor.ResourceViews.ShaderResourceView>, ?uavs : Array<bael.d3d11.descriptor.ResourceViews.UnorderedAccessView> };
 #elseif bael
-typedef Texture = { t : bael.opengl.resource.Textures.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int, ?uploadSizes : Map<Int, { width : Int, height : Int }> #if multidriver, driver : Driver #end };
+typedef Texture = h3d.impl.driver.opengl.OpenGLTextureData;
 #elseif usegl
 typedef Texture = { t : haxe.GLTypes.Texture, width : Int, height : Int, internalFmt : Int, pixelFmt : Int, bits : Int, bind : Int };
 #elseif usesys
