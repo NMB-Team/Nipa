@@ -482,7 +482,9 @@ class Scene extends Object implements h3d.IDrawable implements hxd.SceneEvents.I
 		var old = ctx.elapsedTime;
 		ctx.elapsedTime = 0;
 		ctx.computingStatic = true;
+		ctx.beginExtraPass();
 		render(h3d.Engine.getCurrent());
+		ctx.endExtraPass();
 		ctx.computingStatic = false;
 		ctx.elapsedTime = old;
 	}
@@ -532,6 +534,13 @@ class Scene extends Object implements h3d.IDrawable implements hxd.SceneEvents.I
 		ctx.engine.driver.endEvent();
 		#if sceneprof h3d.impl.SceneProf.end(); #end
 
+		// send to rendered
+		if( lightSystem != null ) {
+			ctx.lightSystem = lightSystem;
+			lightSystem.initLights(ctx);
+		}
+		ctx.emitAdaptiveBatches();
+
 		tmpPasses.resize(0);
 		var passIndex = -1;
 		for ( passId in 0...ctx.passes.length ) {
@@ -548,11 +557,6 @@ class Scene extends Object implements h3d.IDrawable implements hxd.SceneEvents.I
 			tmpPasses.push(pobjs);
 		}
 
-		// send to rendered
-		if( lightSystem != null ) {
-			ctx.lightSystem = lightSystem;
-			lightSystem.initLights(ctx);
-		}
 		renderer.process(tmpPasses);
 
 		// check that passes have been rendered

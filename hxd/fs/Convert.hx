@@ -99,7 +99,11 @@ class Convert {
 	function save(bytes:haxe.io.Bytes) {
 		var tmp = dstPath + "." + Std.random(0x7FFFFFFF) + ".tmp";
 		hxd.File.saveBytes(tmp, bytes);
-		hxd.File.rename(tmp, dstPath);
+		try hxd.File.rename(tmp, dstPath) catch( e : Dynamic ) {
+			var same = try hxd.File.getBytes(dstPath).compare(bytes) == 0 catch( e2 : Dynamic ) false;
+			hxd.File.delete(tmp);
+			if( !same ) throw e;
+		}
 	}
 
 	function command(cmd:String, args:Array<String>) {
@@ -702,12 +706,15 @@ class CompressIMG extends Convert {
 		}
 		var isBCFormat = dstFmt.indexOf("BC") == 0;
 		var fix4x4 = isBCFormat && !isSrc4x4aligned();
-		var useTc = !isBCFormat || fix4x4 || isSrc16Bits();
+		var alphaCoverage : Null<Float> = mips && hasParam("alphaCoverage") ? getParam("alphaCoverage") : null;
+		var useTc = !isBCFormat || fix4x4 || isSrc16Bits() || alphaCoverage != null;
 		var tcFmt = useTc ? TEXCONV_FMT.get(dstFmt) : null;
 		if (tcFmt != null) {
 			var args = ["-f", tcFmt, "-srgb"];
 			if (!mips)
 				args = ["-m", "1"].concat(args);
+			if (alphaCoverage != null)
+				args = ["-keepcoverage", "" + alphaCoverage].concat(args);
 			if (hasParam("alpha") && dstFmt == "BC1")
 				args = ["-at", ""+ Std.parseInt("" + getParam("alpha")) / 256.0].concat(args);
 			if (fix4x4) {

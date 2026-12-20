@@ -278,8 +278,9 @@ class Renderer extends h3d.scene.Renderer {
 
 	public function buildHZB(max : Bool, name : String) : h3d.mat.Texture {
 		var hzbTarget = allocTarget(name, false, 1, R32F, [Target, Writable, MipMapped, ManualMipMapGen]);
-		var hzbTargetCopy = allocTarget(name + "Copy", false, 1, R32F, [Target, Writable, MipMapped, ManualMipMapGen]);
+		var hzbTargetCopy = allocTransientTarget(name + "Copy", false, 1, R32F, [Target, Writable, MipMapped, ManualMipMapGen]);
 		h3d.shader.HZB.build(textures.albedo.depthBuffer, hzbTarget, hzbTargetCopy, hzbPass, max);
+		releaseTransientTarget(hzbTargetCopy);
 		return hzbTarget;
 	}
 
@@ -671,6 +672,12 @@ class Renderer extends h3d.scene.Renderer {
 		ctx.setGlobal("DIFFUSE_ONLY", renderMode == LightProbe);
 	}
 
+	override function beginRender() {
+		if( ctx.computingStatic )
+			return;
+		beginPbr();
+	}
+
 	function beginPbr() {
 		#if render_graph
 		if ( dumpFrame == hxd.Timer.frameCount ) {
@@ -862,7 +869,6 @@ class Renderer extends h3d.scene.Renderer {
 	}
 
 	override function render() {
-		beginPbr();
 		setTarget(textures.depth);
 		ctx.engine.clearF(new h3d.Vector4(getDepthClearValue()));
 

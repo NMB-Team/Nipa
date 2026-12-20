@@ -3781,7 +3781,7 @@ class DX12Driver extends h3d.impl.driver.Driver {
 					throw "Shader change detected.";
 			}
 			markUsed(t);
-			transition(t.t, PIXEL_SHADER_RESOURCE);
+			transition(t.t, ALL_SHADER_RESOURCE);
 		}
 	}
 

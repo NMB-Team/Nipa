@@ -136,7 +136,7 @@ class Blur extends ScreenFx<h3d.shader.Blur> {
 			previousSourceName = src.name;
 			temporaryName = src.name + "BlurTmp";
 		}
-		var tmp = ctx.textures.allocTarget(temporaryName, src.width, src.height, false, src.format, isCube ? [Cube] : null);
+		var tmp = ctx.textures.allocTransientTarget(temporaryName, src.width, src.height, false, src.format, isCube ? [Cube] : null);
 
 		shader.Quality = values.length;
 		shader.values = values;
@@ -175,6 +175,7 @@ class Blur extends ScreenFx<h3d.shader.Blur> {
 			engine.popTarget();
 		}
 		pass.setBlendMode(None);
+		ctx.textures.releaseTransientTarget(tmp);
 	}
 
 }

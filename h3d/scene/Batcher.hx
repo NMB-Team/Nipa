@@ -30,9 +30,7 @@ class ObjectInstance {
 
 @:allow(h3d.scene.Batcher)
 class BatchLibrary {
-	static final BATCH_START_FMT = hxd.BufferFormat.make([{ name : "Batch_Start", type : DFloat }]);
 	var primitives : Array<h3d.prim.BatchPrimitive> = [];
-	var instancesOffset : h3d.Buffer;
 	var maxUploadSize : Int;
 	var isDynamic : Bool = true;
 
@@ -64,25 +62,8 @@ class BatchLibrary {
 		for ( p in primitives )
 			p.dispose();
 		primitives.resize(0);
-		instancesOffset?.dispose();
 	}
 
-	public function checkOffsetBuffer( instanceCount : Int ) {
-		if ( instancesOffset == null || instancesOffset.vertices < instanceCount || instancesOffset.isDisposed() ) {
-			if ( instancesOffset != null ) {
-				instancesOffset.dispose();
-				for ( p in primitives )
-					p.removeBuffer(instancesOffset);
-			}
-			var tmp = haxe.io.Bytes.alloc(4 * instanceCount);
-			for ( i in 0...instanceCount )
-				tmp.setFloat(i<<2, i);
-			instancesOffset = new h3d.Buffer(instanceCount, BATCH_START_FMT);
-			instancesOffset.uploadBytes(tmp, 0, instanceCount);
-			for ( p in primitives )
-				p.addBuffer(instancesOffset);
-		}
-	}
 }
 
 @:allow(h3d.scene.Batcher)
@@ -187,6 +168,9 @@ class BatchInstanceHandle {
 
 @:allow(h3d.scene.Batch, h3d.scene.BatchPass)
 class Batcher extends h3d.scene.Object {
+	public static var renderDisabled = false;
+	public var dispatchPass : String;
+	public var lightCulling = true;
 	public var shadowMaxDistance = -1.0;
 	public var shadowCameraFrustumCulling = false; // Aggressive culling inside Shadow passes, using player camera frustum
 	public var hzbCulling = false;
@@ -218,44 +202,39 @@ class Batcher extends h3d.scene.Object {
 	var globalShaders : Map<String, Array<hxsl.Shader>>;
 	var cullEvent : String;
 
-	static inline var MAX_SHADOW_CASCADES = 4;
-	var cascadeMap : h3d.pass.CascadeShadowMap;
-	var cascadeFrame = -1;
-	var cascadeCount = 0;
-	var cascadeView = new h3d.Matrix();
-	var cascadeMin = [for( i in 0...MAX_SHADOW_CASCADES ) new h3d.Vector4()];
-	var cascadeMax = [for( i in 0...MAX_SHADOW_CASCADES ) new h3d.Vector4()];
-	var cascadeBounds = new h3d.col.Bounds();
+	static final NO_LIGHT_VIEWS : Array<h3d.scene.RenderContext.View> = [];
 
-	function prepareCascades( ctx : h3d.scene.RenderContext ) : Int {
-		if ( cascadeFrame == ctx.frame )
-			return cascadeCount;
-		cascadeFrame = ctx.frame;
-		cascadeCount = 0;
-		cascadeMap = null;
-		var light = Std.downcast(ctx.lightSystem?.shadowLight, h3d.scene.pbr.Light);
-		if ( light == null || !light.allocated )
-			return 0;
-		var csm = Std.downcast(light.shadows, h3d.pass.CascadeShadowMap);
-		if ( csm == null || !csm.enabled || csm.mode == h3d.pass.Shadows.RenderMode.None || csm.cascade > MAX_SHADOW_CASCADES )
-			return 0;
-		csm.prepareCulling(ctx);
-		cascadeMap = csm;
-		cascadeCount = csm.cascade;
-		cascadeView.load(csm.getCullingView());
-		for ( i in 0...cascadeCount ) {
-			var minSize = csm.getCasterBounds(i, cascadeBounds);
-			cascadeMin[i].set(cascadeBounds.xMin, cascadeBounds.yMin, cascadeBounds.zMin, minSize);
-			cascadeMax[i].set(cascadeBounds.xMax, cascadeBounds.yMax, cascadeBounds.zMax, 0.0);
+	// Retain Nipa's per-pass indirect buffers and bucket compaction. Each
+	// collected light view gets a slot, plus slot zero for renderers with
+	// no registered shadow view (or when the view budget is exceeded).
+	static inline var MAX_LIGHT_VIEWS = 32;
+	var lightViewsFrame = -1;
+	var staticViews : Array<h3d.scene.RenderContext.View> = [];
+	var dynamicViews : Array<h3d.scene.RenderContext.View> = [];
+
+	function getLightViews(ctx : RenderContext, staticPass : Bool) {
+		if( lightViewsFrame != ctx.frame ) {
+			lightViewsFrame = ctx.frame;
+			staticViews.resize(0);
+			dynamicViews.resize(0);
+			if( lightCulling ) {
+				var light = @:privateAccess ctx.lights;
+				while( light != null ) {
+					var shadows = Std.downcast(light, h3d.scene.pbr.Light)?.shadows;
+					light = light.next;
+					if( shadows == null ) continue;
+					shadows.setContext(ctx);
+					var mode = shadows.getDrawnPasses();
+					if( mode == None ) continue;
+					shadows.prepareCulling();
+					for( view in shadows.cullingViews ) {
+						if( mode == Static || mode == Dynamic ) staticViews.push(view);
+						if( mode == Mixed || mode == Dynamic ) dynamicViews.push(view);
+					}
+				}
+			}
 		}
-		return cascadeCount;
-	}
-
-	function getShadowSlot( ctx : h3d.scene.RenderContext, cascades : Int ) : Int {
-		var view = ctx.currentView;
-		if ( view.idx > cascades || cascadeMap == null || !cascadeMap.isCascadeView(view) )
-			return 0;
-		return view.idx;
+		return staticPass ? staticViews : dynamicViews;
 	}
 
 	public function hasSyncIDs() : Bool {
@@ -559,10 +538,32 @@ class Batcher extends h3d.scene.Object {
 	}
 
 	override function emit( ctx : h3d.scene.RenderContext ) {
-		if( cpuFallback == null ) {
-			emitBatches(ctx);
+		if( renderDisabled )
+			return;
+		if( cpuFallback != null ) {
+			@:privateAccess ctx.emitAdaptiveBatch(this);
 			return;
 		}
+		if( emitBatches(ctx, false, false) && !batchFlags.has(ManualEmitGPU) )
+			ctx.emitDispatch(this, dispatchPass);
+	}
+
+	override function dispatch(ctx : RenderContext) {
+		beginCullEvent(ctx);
+		try {
+			if( syncShader != null ) {
+				for( b in batches ) b.syncGPU(ctx);
+				ctx.memoryBarrier();
+			}
+			for( b in batches ) b.emitGPU(ctx);
+		} catch( error : Dynamic ) {
+			ctx.engine.driver.endEvent();
+			throw error;
+		}
+		ctx.engine.driver.endEvent();
+	}
+
+	function emitAdaptive(ctx : RenderContext) {
 
 		fallbackReason = resourceFailure;
 		if( fallbackReason == null && incompatibleHandles != null && incompatibleHandles.keys().hasNext() )
@@ -605,7 +606,7 @@ class Batcher extends h3d.scene.Object {
 			cpuFallback(ctx);
 	}
 
-	function emitBatches(ctx : RenderContext, adaptive = false) {
+	function emitBatches(ctx : RenderContext, adaptive = false, dispatchNow = true) : Bool {
 		var maxInstanceCount = 0;
 		for ( b in batches ) {
 			if ( b.totalInstanceCount == 0 )
@@ -615,7 +616,7 @@ class Batcher extends h3d.scene.Object {
 		}
 
 		if ( maxInstanceCount == 0 )
-			return;
+			return false;
 
 		if ( isRelative ) {
 			if ( applyTransformShader == null ) {
@@ -634,7 +635,7 @@ class Batcher extends h3d.scene.Object {
 			applyTransformShader = null;
 		}
 
-		var doDispatch = !batchFlags.has(ManualEmitGPU);
+		var doDispatch = dispatchNow && !batchFlags.has(ManualEmitGPU);
 		var culling = doDispatch || adaptive;
 		if( culling )
 			beginCullEvent(ctx);
@@ -646,17 +647,18 @@ class Batcher extends h3d.scene.Object {
 					fallbackReason = b.checkGpuPasses(ctx);
 					if( fallbackReason != null ) {
 						ctx.engine.driver.endEvent();
-						return;
+						return false;
 					}
 				}
 				ctx.engine.driver.preflightBatchDescriptors();
-				for( b in batches ) {
-					b.emitGPU(ctx);
-					b.prepareOffsets();
+				if( syncShader != null ) {
+					for( b in batches ) b.syncGPU(ctx);
+					ctx.memoryBarrier();
 				}
+				for( b in batches ) b.emitGPU(ctx);
 			}
 			for ( batchID => b in batches )
-				b.emit(ctx, batchID, doDispatch && !adaptive, adaptive);
+				b.emit(ctx, batchID, doDispatch && !adaptive);
 
 			if( ctx.engine.dispatches != dispatches )
 				ctx.memoryBarrier();
@@ -668,6 +670,7 @@ class Batcher extends h3d.scene.Object {
 
 		if( culling )
 			ctx.engine.driver.endEvent();
+		return true;
 	}
 
 	override function draw(ctx : h3d.scene.RenderContext ) {
@@ -747,6 +750,9 @@ class Batcher extends h3d.scene.Object {
 		freeGroupIDs.resize(0);
 		primToBatch.clear();
 		highestGroupID = 1;
+		lightViewsFrame = -1;
+		staticViews.resize(0);
+		dynamicViews.resize(0);
 	}
 }
 
@@ -926,8 +932,6 @@ private class Batch {
 			primitive.gpuSubPartInfos == null || primitive.gpuSubPartInfos.isDisposed() ||
 			primitive.gpuLodInfos == null || primitive.gpuLodInfos.isDisposed() ) {
 			primitive.alloc(ctx.engine);
-			if ( batcher.library.instancesOffset != null )
-				primitive.addBuffer(batcher.library.instancesOffset);
 		}
 		if ( needLogicNormal )
 			primitive.addLogicNormal();
@@ -967,12 +971,6 @@ private class Batch {
 			p.dispose();
 	}
 
-	public function prepareOffsets() {
-		for( p in passes )
-			if( p.totalInstanceCount != 0 )
-				@:privateAccess batcher.library.checkOffsetBuffer(p.totalInstanceCount * (p.emittedCascades + 1));
-	}
-
 	public function checkGpuPasses(ctx : RenderContext) {
 		for( p in passes ) {
 			if( p.totalInstanceCount == 0 )
@@ -989,7 +987,7 @@ private class Batch {
 		return null;
 	}
 
-	public function emit( ctx : h3d.scene.RenderContext, batchID : Int, doEmitGPU : Bool, offsetsReady = false ) {
+	public function emit( ctx : h3d.scene.RenderContext, batchID : Int, doEmitGPU : Bool ) {
 		if ( totalInstanceCount == 0 )
 			return;
 
@@ -998,9 +996,8 @@ private class Batch {
 				continue;
 			if ( doEmitGPU )
 				p.emitGPU(ctx);
+			ctx.engine.mem.getInstanceStarts(p.totalInstanceCount);
 			ctx.emitPass(p.pass, batcher).index = i << 16 | batchID;
-			if( !offsetsReady )
-				@:privateAccess batcher.library.checkOffsetBuffer(p.totalInstanceCount * (p.emittedCascades + 1));
 		}
 	}
 
@@ -1155,7 +1152,7 @@ private class BatchBucketCommands extends hxsl.Shader {
 private class BatchInstanceScatter extends hxsl.Shader {
 	static var SRC = {
 		@param var buckets : StorageBuffer<Int>;
-		@param var instanceSlots : StorageBuffer<Int>; // selected bucket, local slot per instance and cascade
+		@param var instanceSlots : StorageBuffer<Int>; // selected bucket, local slot per instance and view
 		@param var visibleInstanceIds : RWBuffer<Int>;
 		@param var instanceCount : Int;
 		@param var slotCount : Int;
@@ -1180,6 +1177,7 @@ private class BatchCommandBuilder extends hxsl.Shader {
 		@const var ENABLE_DISTANCE_CLIPPING : Bool;
 		@const var ENABLE_HZB_CULLING : Bool;
 		@const var singleBucket : Bool;
+		@const var HAS_LIGHT_VIEWS : Bool;
 		@param var commandBuffer : RWBuffer<Int>;
 		@param var countBuffer : RWBuffer<Int>;
 		@param var visibleInstanceIds : RWBuffer<Int>;
@@ -1212,11 +1210,8 @@ private class BatchCommandBuilder extends hxsl.Shader {
 
 		final subMeshInfosStride : Int = 2;
 
-		final MAX_CASCADES : Int = 4;
-		@param var cascadeCount : Int;
-		@param var cascadeView : Mat4;
-		@param var cascadeMin : Array<Vec4, MAX_CASCADES>;
-		@param var cascadeMax : Array<Vec4, MAX_CASCADES>;
+		@param var shadowViewCount : Int;
+		@param var shadowPlanes : StorageBuffer<Vec4>;
 		@param var bucketCount : Int;
 
 		@param var hzb : Sampler2D;
@@ -1244,10 +1239,18 @@ private class BatchCommandBuilder extends hxsl.Shader {
 			}
 		}
 
-		function insideOBB(pos : Vec3, extents : Vec3, min : Vec3, max : Vec3) : Bool {
-			return (pos.x + extents.x) > min.x && (pos.x - extents.x) < max.x &&
-					(pos.y + extents.y) > min.y && (pos.y - extents.y) < max.y &&
-					(pos.z + extents.z) > min.z && (pos.z - extents.z) < max.z;
+		function insideShadowView(view : Int, pos : Vec3, axis0 : Vec3, axis1 : Vec3, axis2 : Vec3) : Bool {
+			var offset = view * 7;
+			var info = shadowPlanes[offset];
+			var visible = 2.0 * (length(axis0) + length(axis1) + length(axis2)) >= info.x;
+			@unroll for( i in 0...6 ) {
+				var plane = shadowPlanes[offset + 1 + i];
+				var extent = abs(dot(plane.xyz, axis0)) + abs(dot(plane.xyz, axis1)) + abs(dot(plane.xyz, axis2));
+				var margin = (dot(abs(plane.xyz), abs(pos)) + abs(plane.w) + extent + 1.0) * 1e-6;
+				if( i < int(info.y) && dot(plane.xyz, pos) - plane.w < -extent - margin )
+					visible = false;
+			}
+			return visible;
 		}
 
 		function computeScreenRatio( distToCam : Float, radius : Float ) : Float {
@@ -1272,9 +1275,8 @@ private class BatchCommandBuilder extends hxsl.Shader {
 			if ( instanceID >= instanceCount )
 				return;
 
-			if ( !singleBucket ) @unroll for ( slot in 0...MAX_CASCADES + 1 )
-				if ( slot <= cascadeCount )
-					instanceSlots[(slot * instanceCount + instanceID) * 2] = -1;
+			if ( !singleBucket ) for ( slot in 0...(HAS_LIGHT_VIEWS ? shadowViewCount + 1 : 1) )
+				instanceSlots[(slot * instanceCount + instanceID) * 2] = -1;
 
 			var modelViewPos = instanceID * instanceStride + modelViewOffset;
 			var modelView = mat4(
@@ -1413,24 +1415,18 @@ private class BatchCommandBuilder extends hxsl.Shader {
 				instanceSlots[instanceID * 2] = bucket;
 				instanceSlots[instanceID * 2 + 1] = atomicAdd(buckets, bucket * 2, 1);
 
-				if ( cascadeCount > 0 ) {
-					var posLs = position * cascadeView.mat3x4();
-					var lightRot = cascadeView.mat3();
-					var extentsLs = abs(boxAxes[0] * lightRot) + abs(boxAxes[1] * lightRot) + abs(boxAxes[2] * lightRot);
-					var dimension = 2.0 * max(extentsLs.x, max(extentsLs.y, extentsLs.z));
-					var inCascade = false;
-					@unroll for ( c in 0...MAX_CASCADES ) {
-						var cMin = cascadeMin[c];
-						var cMax = cascadeMax[c];
-						if ( c < cascadeCount && dimension >= cMin.w && insideOBB(posLs, extentsLs, cMin.xyz, cMax.xyz) ) {
-							var cascadeBucket = (c + 1) * bucketCount + bucket;
+				if ( HAS_LIGHT_VIEWS ) {
+					var inView = false;
+					for( c in 0...shadowViewCount ) {
+						if( insideShadowView(c, position, boxAxes[0], boxAxes[1], boxAxes[2]) ) {
+							var viewBucket = (c + 1) * bucketCount + bucket;
 							var instanceSlot = ((c + 1) * instanceCount + instanceID) * 2;
-							instanceSlots[instanceSlot] = cascadeBucket;
-							instanceSlots[instanceSlot + 1] = atomicAdd(buckets, cascadeBucket * 2, 1);
-							inCascade = true;
+							instanceSlots[instanceSlot] = viewBucket;
+							instanceSlots[instanceSlot + 1] = atomicAdd(buckets, viewBucket * 2, 1);
+							inView = true;
 						}
 					}
-					if ( ENABLE_STREAMING_FEEDBACK && inCascade )
+					if ( ENABLE_STREAMING_FEEDBACK && inView )
 						writeStreamingFeedback(instanceID);
 				} else if ( ENABLE_STREAMING_FEEDBACK )
 					writeStreamingFeedback(instanceID);
@@ -1475,7 +1471,11 @@ private class BatchPass {
 	var commandBuffer : h3d.Buffer;
 	var commandCapacity = 0;
 	var commandSlots = 0;
-	var emittedCascades = 0;
+	var emittedViews : Array<h3d.scene.RenderContext.View> = [];
+	var shadowPlanes : h3d.Buffer;
+	var shadowPlaneData = new hxd.FloatBuffer();
+	var drawBuffers : Array<h3d.Buffer> = [];
+	var drawFormats : hxd.BufferFormat.MultiFormat;
 	var visibilityGeometry : h3d.Buffer;
 	var visibilityFrustum : h3d.col.Frustum;
 	var visibilityCamera = new h3d.Vector();
@@ -1817,7 +1817,7 @@ private class BatchPass {
 	}
 
 	public function fitsGpuLimits(ctx : RenderContext) {
-		var slots = isShadowPass ? batcher.prepareCascades(ctx) + 1 : 1;
+		var slots = selectLightViews(ctx).length + 1;
 		var visible : Float = totalInstanceCount * 1.0 * slots;
 		var data : Float = totalInstanceCount * 1.0 * batchShader.paramsSize;
 		if( visible > 0x1000000 || data > 0x4000000 )
@@ -1849,9 +1849,9 @@ private class BatchPass {
 		return true;
 	}
 
-	function canReuseVisibility(cascades : Int) {
+	function canReuseVisibility(viewCount : Int) {
 		return batcher.reuseVisibility && !batcher.batchFlags.has(ManualEmitGPU) &&
-			!batcher.isRelative && batcher.syncShader == null && !batcher.hzbCulling && cascades == 0 &&
+			!batcher.isRelative && batcher.syncShader == null && !batcher.hzbCulling && viewCount == 0 &&
 			textureHandlePos.length == 0 && (!isShadowPass || (!batcher.shadowCameraFrustumCulling && batcher.shadowMaxDistance <= 0));
 	}
 
@@ -1891,18 +1891,60 @@ private class BatchPass {
 		visibilityLodScale = ctx.meshLodScale;
 	}
 
+	function selectLightViews(ctx : RenderContext) {
+		if( !isShadowPass ) return Batcher.NO_LIGHT_VIEWS;
+		var views = batcher.getLightViews(ctx, pass.isStatic);
+		var slots = views.length + 1;
+		var visible = totalInstanceCount * 1.0 * slots;
+		var bucketStorage = primitive.gpuSubPartInfos.vertices * slots * 8.0;
+		if( views.length > Batcher.MAX_LIGHT_VIEWS || visible > 0x1000000 || bucketStorage > 0x4000000 )
+			return Batcher.NO_LIGHT_VIEWS;
+		return views;
+	}
+
+	function uploadShadowPlanes(views : Array<h3d.scene.RenderContext.View>) {
+		var count = views.length * 7;
+		if( shadowPlanes == null || shadowPlanes.isDisposed() || shadowPlanes.vertices < count ) {
+			shadowPlanes?.dispose();
+			shadowPlanes = new h3d.Buffer(hxd.impl.Allocator.roundPOT(count), hxd.BufferFormat.VEC4_DATA, [UniformBuffer, Dynamic]);
+		}
+		shadowPlaneData.grow(count * 4);
+		var position = 0;
+		function add(x : Float, y : Float, z : Float, w : Float) {
+			shadowPlaneData[position++] = x;
+			shadowPlaneData[position++] = y;
+			shadowPlaneData[position++] = z;
+			shadowPlaneData[position++] = w;
+		}
+		inline function addPlane(p : h3d.col.Plane) @:privateAccess {
+			add(p.nx, p.ny, p.nz, p.d);
+		}
+		for( view in views ) {
+			var f = view.frustum;
+			add(view.minSize, f.checkNearFar ? 6 : 4, 0, 0);
+			addPlane(f.pleft);
+			addPlane(f.pright);
+			addPlane(f.ptop);
+			addPlane(f.pbottom);
+			addPlane(f.pnear);
+			addPlane(f.pfar);
+		}
+		shadowPlanes.uploadFloats(shadowPlaneData, 0, count);
+	}
+
 	public function emitGPU(ctx : h3d.scene.RenderContext) {
 		var dirty = instancesDirty || instancesData == null || instancesData.isDisposed() ||
 			instancesInfos == null || instancesInfos.isDisposed();
 		uploadInstances();
-		var cascades = isShadowPass ? batcher.prepareCascades(ctx) : 0;
-		var cache = canReuseVisibility(cascades);
+		var views = selectLightViews(ctx);
+		var cache = canReuseVisibility(views.length);
 		if( cache && !dirty && visibilityMatches(ctx) )
 			return;
 
 		visibilityGeometry = null;
 		var dispatches = ctx.engine.dispatches;
-		var slots = cascades + 1;
+		var slots = views.length + 1;
+		ctx.engine.mem.getInstanceStarts(totalInstanceCount * slots);
 		var bucketCount = primitive.gpuSubPartInfos.vertices;
 		var singleBucket = bucketCount == 1 && slots == 1;
 		checkCommandBuffer(slots, singleBucket);
@@ -1910,7 +1952,10 @@ private class BatchPass {
 		builderShader.commandBuffer = commandBuffer;
 		builderShader.countBuffer = countBuffer.buffer;
 		builderShader.visibleInstanceIds = visibleInstanceIds;
-		emittedCascades = cascades;
+		emittedViews.resize(0);
+		for( view in views ) emittedViews.push(view);
+		if( emittedViews.length > 0 )
+			uploadShadowPlanes(emittedViews);
 		builderShader.instancesData = instancesData;
 		builderShader.instanceStride = batchShader.paramsSize;
 		builderShader.modelViewOffset = modelViewOffset;
@@ -1927,10 +1972,9 @@ private class BatchPass {
 		builderShader.frustum = ctx.getCameraFrustumBuffer();
 		builderShader.frustumPlaneCount = ctx.camera.frustum.checkNearFar ? 6 : 4;
 
-		builderShader.cascadeCount = cascades;
-		builderShader.cascadeView = batcher.cascadeView;
-		builderShader.cascadeMin = batcher.cascadeMin;
-		builderShader.cascadeMax = batcher.cascadeMax;
+		builderShader.HAS_LIGHT_VIEWS = emittedViews.length > 0;
+		builderShader.shadowViewCount = emittedViews.length;
+		builderShader.shadowPlanes = shadowPlanes;
 
 		if ( isShadowPass ) {
 			builderShader.ENABLE_FRUSTUM_CULLING = batcher.shadowCameraFrustumCulling;
@@ -2021,8 +2065,18 @@ private class BatchPass {
 		if ( bufferHandles != null )
 			ctx.selectBufferHandles( bufferHandles );
 		var engine = ctx.engine;
-		@:privateAccess engine.driver.selectMultiBuffers(primitive.formats, primitive.buffers);
-		var slot = isShadowPass ? batcher.getShadowSlot(ctx, emittedCascades) : 0;
+		var slot = emittedViews.indexOf(ctx.currentView) + 1;
+		var starts = @:privateAccess engine.mem.instanceStarts;
+		var streams = @:privateAccess primitive.buffers;
+		var streamCount = streams == null ? 1 : streams.length;
+		var dirty = drawBuffers.length != streamCount + 1 || drawBuffers[0] != starts;
+		for( i in 0...streamCount )
+			dirty = dirty || drawBuffers[i + 1] != (streams == null ? primitive.buffer : streams[i]);
+		if( dirty ) {
+			drawBuffers = streams == null ? [starts, primitive.buffer] : [starts].concat(streams);
+			drawFormats = hxd.BufferFormat.MultiFormat.make([for( b in drawBuffers ) b.format]);
+		}
+		@:privateAccess engine.driver.selectMultiBuffers(drawFormats, drawBuffers);
 		@:privateAccess {
 			command.commandCount = hxd.Math.imin(totalInstanceCount, primitive.gpuSubPartInfos.vertices);
 			command.offset = slot * commandCapacity;
@@ -2059,7 +2113,11 @@ private class BatchPass {
 		}
 		commandCapacity = 0;
 		commandSlots = 0;
-		emittedCascades = 0;
+		emittedViews.resize(0);
+		shadowPlanes?.dispose();
+		shadowPlanes = null;
+		drawBuffers.resize(0);
+		drawFormats = null;
 		if( syncIDs != null ) {
 			alloc.disposeBuffer(syncIDs);
 			syncIDs = null;

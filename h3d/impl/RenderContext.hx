@@ -36,6 +36,14 @@ class RenderContext {
 		parameterShaders.resize(0);
 	}
 
+	public function beginExtraPass() {
+		textures.beginExtra();
+	}
+
+	public function endExtraPass() {
+		textures.endExtra();
+	}
+
 	public function dispose() {
 		textures.dispose();
 	}

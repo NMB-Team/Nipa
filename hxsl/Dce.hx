@@ -109,11 +109,6 @@ class Dce {
 				if( v.keep != 0 )
 					markRec(v, v.keep);
 
-			while( inputs.length > 1 && inputs[inputs.length - 1].used == 0 )
-				inputs.pop();
-			for( v in inputs )
-				markRec(v, 15);
-
 			outExprs = [];
 			for( s in shaders ) {
 				for( f in s.funs )
@@ -132,9 +127,19 @@ class Dce {
 				f.expr = outExprs.shift();
 		}
 
+		if( inputs.length > 0 ) {
+			var anyUsed = false;
+			for( v in inputs )
+				if( v.used != 0 ) {
+					anyUsed = true;
+					break;
+				}
+			if( !anyUsed )
+				markRec(inputs[0], 15);
+		}
+
 		for( v in used ) {
 			if( v.used != 0 ) continue;
-			if( v.v.kind == VarKind.Input) continue;
 			for( s in shaders )
 				s.vars.remove(v.v);
 		}
@@ -213,6 +218,25 @@ class Dce {
 		return b;
 	}
 
+	function writeTarget( e : TExpr ) : TVar {
+		return switch( e.e ) {
+		case TVar(v): v;
+		case TArray(e, _), TField(e, _), TSwiz(e, _): writeTarget(e);
+		default: null;
+		}
+	}
+
+	function checkWriteIndexes( e : TExpr, writeTo : WriteTo, isAffected : WriteTo ) {
+		switch( e.e ) {
+		case TArray(e, index):
+			checkWriteIndexes(e, writeTo, isAffected);
+			check(index, writeTo, isAffected);
+		case TField(e, _), TSwiz(e, _):
+			checkWriteIndexes(e, writeTo, isAffected);
+		default:
+		}
+	}
+
 	function check( e : TExpr, writeTo : WriteTo, isAffected : WriteTo ) : Void {
 		switch( e.e ) {
 		case TVar(v):
@@ -253,10 +277,10 @@ class Dce {
 			check(e, writeTo, isAffected);
 			writeTo.pop();
 			isAffected.append(v,bits);
-		case TBinop(OpAssign | OpAssignOp(_), { e : (TArray({ e: TVar(v) }, i) | TSwiz({ e : TArray({ e : TVar(v) }, i) },_) | TField({e : TArray({ e : TVar(v) }, i) }, _)) }, e):
-			var v = get(v);
+		case TBinop(OpAssign | OpAssignOp(_), target, e) if( writeTarget(target) != null ):
+			var v = get(writeTarget(target));
 			writeTo.push(v,15);
-			check(i, writeTo, isAffected);
+			checkWriteIndexes(target, writeTo, isAffected);
 			check(e, writeTo, isAffected);
 			writeTo.pop();
 			isAffected.append(v,15);
@@ -396,6 +420,8 @@ class Dce {
 			return (e2 != null && e2.hasSideEffect()) ? mapExpr(e2, false) : { e : TConst(CNull), t : e.t, p : e.p };
 		case TBinop(OpAssign | OpAssignOp(_), { e : TSwiz( { e : TVar(v) }, swiz) }, e2) if( get(v).used & swizBits(swiz) == 0 ):
 			return  e2.hasSideEffect() ? mapExpr(e2, false) : { e : TConst(CNull), t : e.t, p : e.p };
+		case TBinop(OpAssign | OpAssignOp(_), target, e2) if( writeTarget(target) != null && get(writeTarget(target)).used == 0 ):
+			return e2.hasSideEffect() ? mapExpr(e2, false) : { e : TConst(CNull), t : e.t, p : e.p };
 		case TCall({ e : TGlobal(ChannelRead) }, [_, uv, { e : TConst(CInt(cid)) }]):
 			var c = channelVars[cid];
 			return { e : TCall({ e : TGlobal(Texture), p : e.p, t : TVoid }, [{ e : TVar(c), t : c.type, p : e.p }, mapExpr(uv,true)]), t : TVoid, p : e.p };
