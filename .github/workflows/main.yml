@@ -40,7 +40,13 @@ jobs:
         run: |
           cd samples
           haxe all.hxml
-          cd ..
+          cd build/base2D
+          haxe base2D_js.hxml -D gfx_webgpu
+          haxe base2D_hl.hxml -D gfx_webgpu
+          cd ../base3D
+          haxe base3D_js.hxml -D gfx_webgpu
+          haxe base3D_hl.hxml -D gfx_webgpu
+          cd ../../..
   # graphics-backends:
   #   strategy:
   #     fail-fast: false

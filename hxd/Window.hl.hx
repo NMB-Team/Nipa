@@ -135,8 +135,8 @@ class Window {
 		if (hidden) sdlFlags |= WindowFlags.SDL_WINDOW_HIDDEN;
 		else sdlFlags |= WindowFlags.SDL_WINDOW_OCCLUDED;
 		if (flags != null && flags.background) sdlFlags |= WindowFlags.BAEL_WINDOW_NO_ACTIVATE;
-		#if gfx_metal
-		if( hxd.GraphicsDriverConfig.getCurrentOrDefault() == Metal ) {
+		#if (gfx_metal || gfx_webgpu)
+		if( hxd.GraphicsDriverConfig.getCurrentOrDefault() == Metal || (hxd.GraphicsDriverConfig.getCurrentOrDefault() == WebGPU && Sys.systemName() == "Mac") ) {
 			sdlFlags |= WindowFlags.SDL_WINDOW_METAL;
 			sdlFlags |= WindowFlags.SDL_WINDOW_HIGH_PIXEL_DENSITY;
 		} else
@@ -146,7 +146,7 @@ class Window {
 			sdlFlags |= WindowFlags.SDL_WINDOW_VULKAN;
 		else
 		#end
-		if( !hxd.GraphicsDriverConfig.usesDirectX() )
+		if( !hxd.GraphicsDriverConfig.usesDirectX() && hxd.GraphicsDriverConfig.getCurrentOrDefault() != WebGPU )
 			sdlFlags |= WindowFlags.SDL_WINDOW_OPENGL;
 		window = new LWindow(title, width, height, WindowFlags.SDL_WINDOWPOS_CENTERED, WindowFlags.SDL_WINDOWPOS_CENTERED, sdlFlags);
 		this.windowWidth = window.width;

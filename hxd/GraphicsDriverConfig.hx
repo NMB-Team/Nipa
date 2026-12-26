@@ -31,7 +31,9 @@ final class GraphicsDriverConfig {
 	}
 
 	public static function getDefault():GraphicsDriverApi {
-		#if (gfx_metal && default_gfx_metal)
+		#if (gfx_webgpu && (js || default_gfx_webgpu || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_opengl)))
+		return WebGPU;
+		#elseif (gfx_metal && default_gfx_metal)
 		return Metal;
 		#elseif default_gfx_dx12
 		return Dx12;
@@ -59,6 +61,7 @@ final class GraphicsDriverConfig {
 	public static function getBaelPreferred():BaelGraphicsDriver {
 		return switch (getCurrentOrDefault()) {
 			case OpenGL | Auto: OpenGL;
+			case WebGPU: WebGPU;
 			case Metal: Metal;
 			case Vulkan: Vulkan;
 			case Dx11: D3D11;
@@ -69,7 +72,10 @@ final class GraphicsDriverConfig {
 	@:noCompletion
 	public static function getBaelSupported():Array<BaelGraphicsDriver> {
 		final supported = [];
-		#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))
+		#if gfx_webgpu
+		supported.push(WebGPU);
+		#end
+		#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_webgpu))
 		supported.push(OpenGL);
 		#end
 		#if gfx_metal
@@ -95,6 +101,7 @@ final class GraphicsDriverConfig {
 			case D3D11: Dx11;
 			case D3D12: Dx12;
 			case Metal: Metal;
+			case WebGPU: WebGPU;
 			case None: Auto;
 		};
 	}

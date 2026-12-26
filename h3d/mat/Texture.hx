@@ -473,6 +473,12 @@ class Texture {
 		return pix;
 	}
 
+	/** Downloads texture pixels; WebGPU browsers complete this request asynchronously. */
+	public function capturePixelsAsync(callback:hxd.Pixels->Void,face=0,mipLevel=0,?region:h2d.col.IBounds) {
+		checkAlloc();
+		mem.driver.capturePixelsAsync(this,face,mipLevel,callback,region);
+	}
+
 	public static function fromBitmap( bmp : hxd.BitmapData ) {
 		var t = new Texture(bmp.width, bmp.height);
 		t.uploadBitmap(bmp);

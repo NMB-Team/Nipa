@@ -6,17 +6,22 @@ final class DriverFactory {
 	public static function requestFeature(f:Feature):Bool {
 		#if macro
 		return false;
+		#elseif (js && gfx_webgpu)
+		return switch(f) { case StandardDerivatives | FloatTextures | AllocDepthBuffer | MultipleRenderTargets | SRGBTextures | ShaderModel3 | DepthTextureArray: true; default: false; };
 		#elseif (js && dx12)
 		return @:privateAccess h3d.impl.driver.dx12.js.JSDriver.onFeatureRequested(f);
 		#else
 		return switch (hxd.GraphicsDriverConfig.getCurrentOrDefault()) {
+			#if gfx_webgpu
+			case WebGPU: switch(f) { case StandardDerivatives | FloatTextures | AllocDepthBuffer | MultipleRenderTargets | SRGBTextures | ShaderModel3 | DepthTextureArray: true; default: false; };
+			#end
 			#if (bael && gfx_dx12)
 			case Dx12: @:privateAccess h3d.impl.driver.dx12.DX12Driver.onFeatureRequested(f);
 			#end
 			#if (bael && gfx_vulkan)
 			case Vulkan: switch (f) { case BottomLeftCoords: false; default: true; };
 			#end
-			#if (js || usegl || (bael && (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))))
+			#if (js || usegl || (bael && (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_webgpu))))
 			case OpenGL | Auto: @:privateAccess h3d.impl.driver.opengl.OpenGLDriver.onFeatureRequested(f);
 			#end
 			default: false;
@@ -27,6 +32,9 @@ final class DriverFactory {
 	public static function create(api:GraphicsDriverApi, antiAlias:Int):Driver {
 		#if macro
 		return new h3d.impl.driver.nulls.NullDriver();
+		#elseif (js && gfx_webgpu)
+		if(api == WebGPU) return new h3d.impl.driver.webgpu.WebGPUDriver();
+		throw "This build selects the WebGPU renderer";
 		#elseif (js && dx12)
 		return h3d.impl.driver.dx12.js.JSDriver.inst ?? new h3d.impl.driver.dx12.js.JSDriver();
 		#elseif bael
@@ -49,6 +57,12 @@ final class DriverFactory {
 				#else
 				throw "The selected Vulkan renderer was not compiled into Nipa";
 				#end
+			case WebGPU:
+				#if gfx_webgpu
+				new h3d.impl.driver.webgpu.WebGPUDriver();
+				#else
+				throw "The selected WebGPU renderer was not compiled into Nipa";
+				#end
 			case Metal:
 				#if (hl && gfx_metal)
 				new h3d.impl.driver.metal.MetalDriver();
@@ -56,7 +70,7 @@ final class DriverFactory {
 				throw "The selected Metal renderer was not compiled into Nipa";
 				#end
 			case OpenGL | Auto:
-				#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))
+				#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_webgpu))
 				new h3d.impl.driver.opengl.OpenGLDriver(antiAlias);
 				#else
 				throw "The selected OpenGL renderer was not compiled into Nipa";

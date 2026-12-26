@@ -108,6 +108,11 @@ class Driver {
 		return null;
 	}
 
+	/** Downloads texture pixels without requiring the caller to block on the GPU. */
+	public function capturePixelsAsync(tex:h3d.mat.Texture,layer:Int,mipLevel:Int,callback:hxd.Pixels->Void,?region:h2d.col.IBounds) {
+		callback(capturePixels(tex,layer,mipLevel,region));
+	}
+
 	public function getDriverName( details : Bool ) {
 		return "Not available";
 	}

@@ -3,6 +3,7 @@ class GraphicsDraw extends hxd.App {
 	var bclone : h2d.Bitmap;
 	var texture : h3d.mat.Texture;
 	var pg : h2d.Graphics;
+	var capturePending = false;
 
 	override function init() {
 		var g = new h2d.Graphics(s2d);
@@ -86,9 +87,14 @@ class GraphicsDraw extends hxd.App {
 		}
 		pg.drawTo(t);
 
-		var pix = t.capturePixels();
-		bclone.tile.getTexture().uploadPixels(pix);
-		pix.dispose();
+		if(!capturePending) {
+			capturePending = true;
+			t.capturePixelsAsync(pix -> {
+				bclone.tile.getTexture().uploadPixels(pix);
+				pix.dispose();
+				capturePending = false;
+			});
+		}
 	}
 
 	override function update(dt:Float) {

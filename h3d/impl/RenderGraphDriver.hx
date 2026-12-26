@@ -270,6 +270,11 @@ class RenderGraphDriver extends Driver {
 		return d.getDefaultDepthBuffer();
 	}
 
+	override function capturePixelsAsync(tex,layer,mipLevel,callback,?region) {
+		RenderGraph.frame.recordTexture(tex, TransferRead, mipLevel, layer);
+		d.capturePixelsAsync(tex,layer,mipLevel,callback,region);
+	}
+
 	override function capturePixels(tex, layer, mipLevel, ?region) {
 		RenderGraph.frame.recordTexture(tex, TransferRead, mipLevel, layer);
 		return d.capturePixels(tex, layer, mipLevel, region);
