@@ -9,6 +9,13 @@ enum abstract SimplifyOptions(Int) to Int from Int {
 	var ErrorAbsolute = 1 << 2;
 	/* Remove disconnected parts of the mesh during simplification incrementally, regardless of the topological restrictions inside components. */
 	var Prune = 1 << 3;
+	/* Allow collapses across attribute discontinuities, except for vertices that are tagged with SimplifyVertex.Protect in the vertex lock. */
+	var Permissive = 1 << 5;
+}
+
+enum abstract SimplifyVertex(Int) to Int from Int {
+	/* Protect attribute discontinuity at this vertex; must be used together with the Permissive option. */
+	var Protect = 1 << 1;
 }
 
 enum abstract TangentOptions(Int) to Int from Int {
@@ -102,7 +109,7 @@ class MeshOptimizer {
 		return 0;
 	}
 
-#if (hl_ver >= version("1.16.0"))
+#if (hl_ver >= version("1.15.0"))
 	/**
 	* Mesh simplifier with position/attribute update
 	* Reduces the number of triangles in the mesh, attempting to preserve mesh appearance as much as possible.

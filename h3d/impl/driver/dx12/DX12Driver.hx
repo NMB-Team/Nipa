@@ -111,11 +111,11 @@ import h3d.impl.driver.dx12.TempObjects;
 class DX12Driver extends h3d.impl.driver.Driver {
 
 	static inline function copyDescriptorsSimple(count:Int, dst:Address, src:Address, type:bael.d3d12.descriptor.DescriptorHeap.DescriptorHeapType) {
-		#if dx12_descriptor_profile
+		#if (dx12_descriptor_profile || dx12_cpu_diagnostics)
 		var started = haxe.Timer.stamp();
 		#end
 		Driver.copyDescriptorsSimple(count, dst, src, type);
-		#if dx12_descriptor_profile
+		#if (dx12_descriptor_profile || dx12_cpu_diagnostics)
 		h3d.impl.driver.dx12.descriptor.DescriptorHeapBase.copyCalls++;
 		h3d.impl.driver.dx12.descriptor.DescriptorHeapBase.copiedDescriptors += count;
 		h3d.impl.driver.dx12.descriptor.DescriptorHeapBase.copySeconds += haxe.Timer.stamp() - started;
@@ -292,7 +292,17 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		return ret;
 	}
 
+	#if dx12_cpu_diagnostics
+	var lastDescriptorCopyCalls = 0;
+	var lastDescriptorCopySeconds = 0.;
+	final cpuDiagnostics = new h3d.impl.driver.DriverCpuDiagnostics(Sys.getEnv("NIPA_DX12_CPU_CSV"));
+	#end
+
 	public function new() {
+		#if dx12_cpu_diagnostics
+		@:privateAccess graphicsRoots.cpuDiagnostics = cpuDiagnostics;
+		@:privateAccess computeRoots.cpuDiagnostics = cpuDiagnostics;
+		#end
 		window = @:privateAccess bael.Window.windows[0];
 		var backends : Array<UpscalingBackend> = [];
 		#if dlss_allowed backends.push(new h3d.impl.driver.dx12.upscaling.DX12DlssBackend(this)); #end
@@ -755,6 +765,8 @@ class DX12Driver extends h3d.impl.driver.Driver {
 
 		final depthTexture:TextureData = defaultDepth.t;
 		if ( depthTexture.res != null ) {
+			if( depthTexture.state != depthTexture.targetState )
+				cancelTransition(depthTexture);
 			#if (gfx_d3d12ma && !console)
 			if( depthTexture.managed != null ) {
 				managedTextures.remove(depthTexture.managed);
@@ -3223,6 +3235,9 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	// ----- PIPELINE UPDATE
 
 	override function uploadShaderBuffers(buffers:h3d.shader.Buffers, which:h3d.shader.Buffers.BufferKind) {
+		#if dx12_cpu_diagnostics
+		final uploadStart = cpuDiagnostics.start();
+		#end
 		if( which == Globals ) {
 			if( frame.srvHeap.available < 2 )
 				flushHeaps(2);
@@ -3233,6 +3248,12 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		uploadBuffers(buffers, buffers.vertex, which, currentShader.shader.vertex, currentShader.vertexRegisters);
 		if( !currentShader.isCompute )
 			uploadBuffers(buffers, buffers.fragment, which, currentShader.shader.fragment, currentShader.fragmentRegisters);
+		#if dx12_cpu_diagnostics
+		if( which == Globals || which == Params )
+			cpuDiagnostics.record(ConstantBinding, uploadStart);
+		else
+			cpuDiagnostics.record(ResourceUpload, uploadStart);
+		#end
 	}
 
 	function calcCBVSize( dataSize : Int ) {
@@ -3287,7 +3308,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	function transitionShaderTexture(t : h3d.mat.Texture, writable : Bool) {
 		final texture : TextureData = t.t;
 		final mip = getViewMip(t);
+		#if dx12_cpu_diagnostics
+		final resourceStart = cpuDiagnostics.start();
+		#end
 		transitionTextureView(t, texture, mip, t.slice, writable);
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(ResourceTransitions, resourceStart);
+		#end
 	}
 
 	function transitionTextureView(t : h3d.mat.Texture, texture : TextureData, mip : Int, slice : Int, writable : Bool) {
@@ -3534,12 +3561,18 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			if( shader.texturesCount > 0 ) {
 				var table = regs.textureTable;
 				var alternate = regs.alternateTextureTable;
+				#if dx12_cpu_diagnostics
+				final tableChecksStart = cpuDiagnostics.start();
+				#end
 				var reuse = matchesTextureTable(buf, table, shader.texturesCount);
 				if( !reuse ) {
 					reuse = matchesTextureTable(buf, alternate, shader.texturesCount);
 					regs.alternateTextureTable = table;
 					regs.textureTable = table = alternate;
 				}
+				#if dx12_cpu_diagnostics
+				cpuDiagnostics.record(TextureTableChecks, tableChecksStart);
+				#end
 
 				if( !reuse ) {
 					final tableHeapGeneration = heapCount;
@@ -3686,7 +3719,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 						case Uniform:
 							if( cbv.view != null )
 								throw "Buffer was allocated without UniformBuffer flag";
+							#if dx12_cpu_diagnostics
+							final resourceStart = cpuDiagnostics.start();
+							#end
 							transition(cbv, VERTEX_AND_CONSTANT_BUFFER);
+							#if dx12_cpu_diagnostics
+							cpuDiagnostics.record(ResourceTransitions, resourceStart);
+							#end
 							var cbvAddress = srv.offset(cbvIndex * frame.srvHeap.stride);
 							var cViewIndex = cbv.cViewIndex;
 							if ( cViewIndex == -1 ) {
@@ -3697,7 +3736,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 							cbvIndex++;
 						case Storage:
 							var state = shader.kind == Fragment ? PIXEL_SHADER_RESOURCE : NON_PIXEL_SHADER_RESOURCE;
+							#if dx12_cpu_diagnostics
+							final resourceStart = cpuDiagnostics.start();
+							#end
 							transition(cbv, state);
+							#if dx12_cpu_diagnostics
+							cpuDiagnostics.record(ResourceTransitions, resourceStart);
+							#end
 							var srvAddress = srv.offset(storageIndex * frame.srvHeap.stride);
 							var stride = regs.bufferStrides[i];
 							var sViewIndex = cbv.getSRV(stride);
@@ -3711,7 +3756,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 						case RW:
 							if( !b.flags.has(ReadWriteBuffer) )
 								throw "Buffer was allocated without ReadWriteBuffer flag";
+							#if dx12_cpu_diagnostics
+							final resourceStart = cpuDiagnostics.start();
+							#end
 							transition(cbv, UNORDERED_ACCESS);
+							#if dx12_cpu_diagnostics
+							cpuDiagnostics.record(ResourceTransitions, resourceStart);
+							#end
 							var uavAddress = srv.offset(uavIndex * frame.srvHeap.stride);
 							var stride = regs.bufferStrides[i];
 							var uViewIndex = cbv.getUAV(stride);
@@ -3736,21 +3787,37 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	}
 
 	override function selectShader( shader : hxsl.RuntimeShader ) {
+		#if dx12_cpu_diagnostics
+		final selectionStart = cpuDiagnostics.start();
+		#end
 		var sh = compileShader(shader);
-		if( currentShader == sh )
+		if( currentShader == sh ) {
+			#if dx12_cpu_diagnostics
+			cpuDiagnostics.record(SameProgram, selectionStart);
+			#end
 			return false;
+		}
 		currentShader = sh;
 		paramsGeneration++;
 		pipelineBuilder.setShader(shader);
 		if( sh.isCompute ) {
 			computeRoots.bind(frame.commandList, currentShader.rootSignature);
 			if ( currentPipelineState != currentShader.computePipeline ) {
+				#if dx12_cpu_diagnostics
+				final pipelineBindStart = cpuDiagnostics.start();
+				#end
 				frame.commandList.setPipelineState(currentShader.computePipeline);
+				#if dx12_cpu_diagnostics
+				cpuDiagnostics.record(PipelineBind, pipelineBindStart);
+				#end
 				currentPipelineState = currentShader.computePipeline;
 			}
 		} else {
 			graphicsRoots.bind(frame.commandList, currentShader.rootSignature);
 		}
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(ShaderChange, selectionStart);
+		#end
 		return true;
 	}
 
@@ -4007,7 +4074,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 		currentShader.pipelineMutex.release();
 		#end
 		if ( currentPipelineState != cache.pipeline ) {
+			#if dx12_cpu_diagnostics
+			final pipelineBindStart = cpuDiagnostics.start();
+			#end
 			frame.commandList.setPipelineState(cache.pipeline);
+			#if dx12_cpu_diagnostics
+			cpuDiagnostics.record(PipelineBind, pipelineBindStart);
+			#end
 			currentPipelineState = cache.pipeline;
 		}
 		return true;
@@ -4136,7 +4209,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			frame.commandList.iaSetIndexBuffer(index.iview);
 			currentIndex = index;
 		}
+		#if dx12_cpu_diagnostics
+		final barriersStart = cpuDiagnostics.start();
+		#end
 		flushTransitions();
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(BarrierRecording, barriersStart);
+		#end
 		return true;
 	}
 
@@ -4156,10 +4235,22 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			transition(commands.data, INDIRECT_ARGUMENT);
 			if ( commands.countBuffer != null )
 				transition(commands.countBuffer, INDIRECT_ARGUMENT);
+			#if dx12_cpu_diagnostics
+			final barriersStart = cpuDiagnostics.start();
+			#end
 			flushTransitions();
+			#if dx12_cpu_diagnostics
+			cpuDiagnostics.record(BarrierRecording, barriersStart);
+			#end
 			frame.commandList.executeIndirect(indirectCommand, commands.commandCount, commands.data.res, commands.offset * InstanceBuffer.ELEMENT_SIZE, commands.countBuffer != null ? commands.countBuffer.res : null, commands.countOffset * 4);
 		} else {
+			#if dx12_cpu_diagnostics
+			final barriersStart = cpuDiagnostics.start();
+			#end
 			flushTransitions();
+			#if dx12_cpu_diagnostics
+			cpuDiagnostics.record(BarrierRecording, barriersStart);
+			#end
 			frame.commandList.drawIndexedInstanced(commands.indexCount, commands.commandCount, commands.startIndex, 0, 0);
 		}
 	}
@@ -4275,7 +4366,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			directQueue.wait(copyFence, copyWaitFence);
 			copyWaitFence = 0;
 		}
+		#if dx12_cpu_diagnostics
+		final queueSubmitStart = cpuDiagnostics.start();
+		#end
 		directQueue.executeCommandList(frame.commandList);
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(QueueSubmit, queueSubmitStart);
+		#end
 		#if dx12_graph_profile
 		queueSubmitSeconds += haxe.Timer.stamp() - submitStart;
 		#end
@@ -4290,15 +4387,33 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	override function present() {
 
 		upscaling.beforePresent();
+		#if dx12_cpu_diagnostics
+		final finishStart = cpuDiagnostics.start();
+		#end
 		transition(frame.backBuffer, PRESENT);
 		flushTransitions();
 		flushFrame();
 		upscaling.beforeQueuePresent();
+		#if dx12_cpu_diagnostics
+		final queuePresentStart = cpuDiagnostics.start();
+		#end
 		directQueue.present(hxd.Window.getInstance().presentMode == hxd.PresentMode.Immediate ? 0 : 1);
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(QueuePresent, queuePresentStart);
+		#end
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(FinishAndSubmit, finishStart);
+		#end
 		upscaling.afterQueuePresent();
 		if( upscaling.isSwapChainRecreatePending() )
 			recreateSwapChain();
+		#if dx12_cpu_diagnostics
+		final nextFrameStart = cpuDiagnostics.start();
+		#end
 		beginFrame();
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(NextFrame, nextFrameStart);
+		#end
 
 		if( hasDeviceError ) {
 			Sys.println("----------- OnContextLost ----------");
@@ -4310,6 +4425,14 @@ class DX12Driver extends h3d.impl.driver.Driver {
 			cur?.setCurrent();
 		}
 
+		#if dx12_cpu_diagnostics
+		final copyCalls = h3d.impl.driver.dx12.descriptor.DescriptorHeapBase.copyCalls;
+		final copySeconds = h3d.impl.driver.dx12.descriptor.DescriptorHeapBase.copySeconds;
+		cpuDiagnostics.add(DescriptorUpdate, copySeconds - lastDescriptorCopySeconds, copyCalls - lastDescriptorCopyCalls);
+		lastDescriptorCopyCalls = copyCalls;
+		lastDescriptorCopySeconds = copySeconds;
+		cpuDiagnostics.writeFrame();
+		#end
 	}
 
 	function waitForFrame() {
@@ -4327,7 +4450,13 @@ class DX12Driver extends h3d.impl.driver.Driver {
 	}
 
 	override function computeDispatch( x : Int = 1, y : Int = 1, z : Int = 1, barrier : Bool = true ) {
+		#if dx12_cpu_diagnostics
+		final barriersStart = cpuDiagnostics.start();
+		#end
 		flushTransitions();
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(BarrierRecording, barriersStart);
+		#end
 		frame.commandList.dispatch(x,y,z);
 		if( barrier )
 			memoryBarrier();

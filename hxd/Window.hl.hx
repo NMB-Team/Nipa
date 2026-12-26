@@ -354,12 +354,16 @@ class Window {
 	}
 
 	function set_x(v: Int) : Int {
+		#if bael
 		window.setPosition(v, window.y);
+		#end
 		return v;
 	}
 
 	function set_y(v: Int) : Int {
+		#if bael
 		window.setPosition(window.x, v);
+		#end
 		return v;
 	}
 

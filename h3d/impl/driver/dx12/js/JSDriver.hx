@@ -1316,6 +1316,8 @@ class JSDriver extends h3d.impl.driver.Driver {
 		}
 
 		if ( defaultDepth.t.res != null ) {
+			if( defaultDepth.t.state != defaultDepth.t.targetState )
+				cancelTransition(defaultDepth.t);
 			defaultDepth.t.res.release();
 			disposeTextureViews(defaultDepth.t);
 		}

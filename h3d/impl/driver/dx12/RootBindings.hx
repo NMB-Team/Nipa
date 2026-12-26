@@ -20,6 +20,10 @@ class RootBindings {
 	var count = 0;
 	var compute : Bool;
 
+	#if dx12_cpu_diagnostics
+	var cpuDiagnostics:h3d.impl.driver.DriverCpuDiagnostics;
+	#end
+
 	public function new(compute) {
 		this.compute = compute;
 	}
@@ -82,8 +86,14 @@ class RootBindings {
 	}
 
 	inline function setTable(cmd : CommandList, index : Int, address : Address) {
+		#if dx12_cpu_diagnostics
+		final tableBindStart = cpuDiagnostics.start();
+		#end
 		if( compute ) cmd.setComputeRootDescriptorTable(index, address);
 		else cmd.setGraphicsRootDescriptorTable(index, address);
+		#if dx12_cpu_diagnostics
+		cpuDiagnostics.record(DescriptorBind, tableBindStart);
+		#end
 	}
 
 	inline function setConstants(cmd : CommandList, index : Int, words : Int, data : hl.Bytes) {

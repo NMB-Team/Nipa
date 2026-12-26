@@ -371,6 +371,10 @@ class VulkanDriver extends Driver {
 	var frameCount = 2;
 	var suspendForQueryGrowth : Void -> Void;
 
+	#if vulkan_cpu_diagnostics
+	final cpuDiagnostics = new h3d.impl.driver.DriverCpuDiagnostics(Sys.getEnv("NIPA_VULKAN_CPU_CSV"));
+	#end
+
 	public function new() {
 		suspendForQueryGrowth = suspendRendering;
 		var win = hxd.Window.getInstance();
@@ -396,6 +400,9 @@ class VulkanDriver extends Driver {
 		capabilities = VulkanRuntime.getCapabilities(ctx);
 		shaderCompiler = new VulkanShaderCompilerService(capabilities.apiVersion >= ((1 << 22) | (3 << 12)), null,
 			capabilities.shaderStorageImageWriteWithoutFormat);
+		#if vulkan_cpu_diagnostics
+		@:privateAccess shaderCompiler.cpuDiagnostics = cpuDiagnostics;
+		#end
 		this.queueFamily = queueFamily;
 		this.depthFormat = selectDepthFormat();
 
@@ -706,8 +713,16 @@ class VulkanDriver extends Driver {
 		readbackManager.completeFrame(currentFrameIndex);
 		uploadManager.beginFrame(currentFrameIndex);
 		frame.reclaimDescriptors();
-		if( bindlessDescriptors != null )
+		if( bindlessDescriptors != null ) {
+			#if vulkan_cpu_diagnostics
+			final syncStart = cpuDiagnostics.start();
+			final updatesBefore = @:privateAccess frame.bindlessGeneration.descriptorUpdateCalls;
+			#end
 			bindlessDescriptors.sync(frame.bindlessGeneration);
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(NextFrameBindlessSync, syncStart, @:privateAccess frame.bindlessGeneration.descriptorUpdateCalls - updatesBefore);
+			#end
+		}
 		frame.resetShaderConstants();
 		var acquiredImage = 0;
 		var acquireStatus = ctx.acquireNextImage(frame.imageAvailable, acquiredImage);
@@ -902,6 +917,9 @@ class VulkanDriver extends Driver {
 			return;
 		var readbackError:Dynamic = null;
 		var readbackFailed = false;
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.close();
+		#end
 		disposed = true;
 		frameStarted = false;
 		renderingStarted = false;
@@ -1202,16 +1220,29 @@ class VulkanDriver extends Driver {
 			if( !beginFrame() )
 				return;
 		}
+		#if vulkan_cpu_diagnostics
+		final finishAndSubmitStart = cpuDiagnostics.start();
+		#end
 		endFrame();
 		submit();
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(FinishAndSubmit, finishAndSubmitStart);
+		#end
 		var window = hxd.Window.getInstance();
 		if( (recreatePending && !resizePending) || (swapchainScaling && haxe.Timer.stamp() - resizeTime >= 0.05)
 			|| window.presentMode != swapchainPresentMode ) {
 			resizePending = false;
 			recreateSwapchain(window.width, window.height);
 		}
+		#if vulkan_cpu_diagnostics
+		final nextFrameStart = cpuDiagnostics.start();
+		#end
 		if( swapchainReady )
 			beginFrame();
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(NextFrame, nextFrameStart);
+		cpuDiagnostics.writeFrame();
+		#end
 	}
 
 	override function resize( width : Int, height : Int ) {
@@ -1280,13 +1311,26 @@ class VulkanDriver extends Driver {
 		var frame = frames[currentFrameIndex];
 		var image = outImages[currentImageIndex];
 		uploadManager.flushPending();
-		if( ctx.submitFrame(frame.command, frame.imageAvailableConsumed ? null : frame.imageAvailable, present ? image.renderFinished : null, frame.fence) != 0 )
+		#if vulkan_cpu_diagnostics
+		final queueSubmitStart = cpuDiagnostics.start();
+		#end
+		final submitStatus = ctx.submitFrame(frame.command, frame.imageAvailableConsumed ? null : frame.imageAvailable, present ? image.renderFinished : null, frame.fence);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(QueueSubmit, queueSubmitStart);
+		#end
+		if( submitStatus != 0 )
 			throw VulkanRuntime.error("Failed to submit Vulkan frame");
 		frame.imageAvailableConsumed = true;
 		frame.submissionSerial = currentSubmissionSerial++;
 		queryManager.submitted(currentFrameIndex, frame.submissionSerial);
 		if( present ) {
+			#if vulkan_cpu_diagnostics
+			final queuePresentStart = cpuDiagnostics.start();
+			#end
 			var presentStatus = ctx.present(image.renderFinished, currentImageIndex);
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(QueuePresent, queuePresentStart);
+			#end
 			if( presentStatus != Success && presentStatus != Suboptimal && presentStatus != OutOfDate )
 				throw VulkanRuntime.error('Failed to present Vulkan frame (status $presentStatus)');
 			image.initialized = true;
@@ -1301,9 +1345,19 @@ class VulkanDriver extends Driver {
 	}
 
 	override function selectShader( shader : hxsl.RuntimeShader ) {
-		if( currentShader != null && currentShader.shader == shader )
+		#if vulkan_cpu_diagnostics
+		final selectionStart = cpuDiagnostics.start();
+		#end
+		if( currentShader != null && currentShader.shader == shader ) {
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(SameShader, selectionStart);
+			#end
 			return false;
+		}
 		final p = getCompiledShader(shader);
+		#if vulkan_cpu_diagnostics
+		final sameProgram = p == currentShader;
+		#end
 		if( p.compute != null && !capabilities.graphicsQueueCompute )
 			throw 'Vulkan compute is unavailable because graphics queue family ${capabilities.graphicsQueueFamily} lacks VK_QUEUE_COMPUTE_BIT; ${capabilities.diagnostics}';
 		currentShader = p;
@@ -1321,6 +1375,9 @@ class VulkanDriver extends Driver {
 			boundPipeline = null;
 			boundDescriptorState = null;
 		}
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(sameProgram ? SameProgram : ShaderChange, selectionStart);
+		#end
 		return true;
 	}
 
@@ -2903,7 +2960,20 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		}
 	}
 
+	#if vulkan_cpu_diagnostics
 	override function uploadShaderBuffers( buf : h3d.shader.Buffers, which : h3d.shader.Buffers.BufferKind ) {
+		final uploadStart = cpuDiagnostics.start();
+		uploadShaderData(buf, which);
+		if( which == Globals || which == Params )
+			cpuDiagnostics.record(ConstantBinding, uploadStart);
+		else
+			cpuDiagnostics.record(ResourceUpload, uploadStart);
+	}
+
+	function uploadShaderData( buf : h3d.shader.Buffers, which : h3d.shader.Buffers.BufferKind ) {
+	#else
+	override function uploadShaderBuffers( buf : h3d.shader.Buffers, which : h3d.shader.Buffers.BufferKind ) {
+	#end
 		if( currentShader == null )
 			throw "A Vulkan shader must be selected before uploading shader data";
 		if( !frameStarted )
@@ -3221,7 +3291,13 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 				if( !supported )
 					throw 'Vulkan color attachment format ${attachment.format} does not support blending';
 			}
+		#if vulkan_cpu_diagnostics
+		final validationStart = cpuDiagnostics.start();
+		#end
 		validateShaderResources(false);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(ResourceChecks, validationStart);
+		#end
 		var requiresBufferTransition = b.state != IndexInput;
 		if( indirect != null && indirect.state != IndirectArgument ) requiresBufferTransition = true;
 		if( count != null && count.state != IndirectArgument ) requiresBufferTransition = true;
@@ -3238,18 +3314,48 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			VulkanResourceState.transitionBuffer(command, count, IndirectArgument, haxe.Int64.ofInt(0), count.size);
 			count.lastSubmission = currentSubmissionSerial;
 		}
+		#if vulkan_cpu_diagnostics
+		final graphicsResourcesStart = cpuDiagnostics.start();
+		#end
 		prepareShaderBuffers(false);
 		prepareShaderTextures(false);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(GraphicsResources, graphicsResourcesStart);
+		#end
 		beginRendering();
 		beginActiveSampleQuery();
+		#if vulkan_cpu_diagnostics
+		final graphicsPipelineLookupStart = cpuDiagnostics.start();
+		#end
 		final pipeline = graphicsPipelineDirty ? resolveGraphicsPipeline() : pipelineManager.reuseResolved(currentSubmissionSerial);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(GraphicsPipelineLookup, graphicsPipelineLookupStart);
+		#end
 		if( boundPipeline != pipeline ) {
+			#if vulkan_cpu_diagnostics
+			final pipelineBindStart = cpuDiagnostics.start();
+			#end
 			command.bindPipeline(GRAPHICS, pipeline);
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(PipelineBind, pipelineBindStart);
+			#end
 			boundPipeline = pipeline;
 			boundDynamicState = false;
 		}
+		#if vulkan_cpu_diagnostics
+		final dynamicStateStart = cpuDiagnostics.start();
+		#end
 		applyDynamicDrawState();
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(DynamicState, dynamicStateStart);
+		#end
+		#if vulkan_cpu_diagnostics
+		final descriptorsStart = cpuDiagnostics.start();
+		#end
 		bindShaderDescriptors(false);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(Descriptors, descriptorsStart);
+		#end
 		if( boundIndexBuffer != b ) {
 			command.bindIndexBuffer(b.buffer, 0, cast (b.stride == 4 ? VkIndexType.UINT32 : VkIndexType.UINT16));
 			boundIndexBuffer = b;
@@ -3379,7 +3485,14 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			if( metadata.bindless ) {
 				if( bindlessDescriptors == null || frame.bindlessGeneration == null )
 					throw "Vulkan bindless descriptor generation is unavailable";
+				#if vulkan_cpu_diagnostics
+				final syncStart = cpuDiagnostics.start();
+				final updatesBefore = @:privateAccess frame.bindlessGeneration.descriptorUpdateCalls;
+				#end
 				bindlessDescriptors.sync(frame.bindlessGeneration);
+				#if vulkan_cpu_diagnostics
+				cpuDiagnostics.record(BindlessSync, syncStart, @:privateAccess frame.bindlessGeneration.descriptorUpdateCalls - updatesBefore);
+				#end
 				descriptorSetScratch[setIndex] = frame.bindlessGeneration.set;
 				continue;
 			}
@@ -3395,12 +3508,22 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 					throw 'Vulkan constant range for ${block.name} exceeds ${upload.buffer.debugName}';
 				dynamicOffsetScratch[offsetCount++] = upload.offset;
 			}
+			#if vulkan_cpu_diagnostics
+			final fastLookupStart = cpuDiagnostics.start();
+			#end
 			final fast = frame.resolvedDescriptorSets.get(metadata.id);
 			if( fast != null && fast.revision == metadata.revision && fast.entry.matchesMetadata(metadata, currentShader.descriptorSetLayouts[setIndex]) ) {
+				#if vulkan_cpu_diagnostics
+				cpuDiagnostics.record(DescriptorFastHit, fastLookupStart);
+				#end
 				descriptorSetScratch[setIndex] = fast.entry.set;
 				frame.descriptorCacheHitCount++;
 				continue;
 			}
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(DescriptorFastMiss, fastLookupStart);
+			final hashStart = cpuDiagnostics.start();
+			#end
 			var hash = metadata.id;
 			for( blockIndex in 0...metadata.blocks.length )
 				hash = (hash * 31) ^ frame.shaderConstants.get(metadata.blockIds[blockIndex]).buffer.debugId;
@@ -3417,6 +3540,9 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 					}
 				default:
 				}
+			#if vulkan_cpu_diagnostics
+			final matchStart = cpuDiagnostics.start();
+			#end
 			final entries = frame.descriptorSets.get(hash);
 			var set:VkDescriptorSet = null;
 			var resolvedEntry:VulkanDescriptorCacheEntry = null;
@@ -3460,6 +3586,16 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 						break;
 					}
 				}
+			#if vulkan_cpu_diagnostics
+			final matchEnd = cpuDiagnostics.start();
+			if( set == null ) {
+				cpuDiagnostics.add(DescriptorMissKey, matchStart - hashStart, 1);
+				cpuDiagnostics.add(DescriptorMissMatch, matchEnd - matchStart, 1);
+			} else {
+				cpuDiagnostics.add(DescriptorHitKey, matchStart - hashStart, 1);
+				cpuDiagnostics.add(DescriptorHitMatch, matchEnd - matchStart, 1);
+			}
+			#end
 			if( set == null ) {
 				frame.descriptorCacheMissCount++;
 				set = frame.descriptorArena.allocate(currentShader.descriptorSetLayouts[setIndex], metadata.descriptorCount);
@@ -3551,7 +3687,15 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			}
 			descriptorSetScratch[setIndex] = set;
 		}
-		if( writeCount > 0 ) ctx.updateDescriptorBatch(writeCount, descriptorWriteScratch);
+		if( writeCount > 0 ) {
+			#if vulkan_cpu_diagnostics
+			final descriptorUpdateStart = cpuDiagnostics.start();
+			#end
+			ctx.updateDescriptorBatch(writeCount, descriptorWriteScratch);
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(DescriptorUpdate, descriptorUpdateStart);
+			#end
+		}
 		// publish only initialized sets so a retry can reuse the frame cache
 		for( entry in pendingDescriptorSets ) {
 			final metadata = entry.metadata;
@@ -3580,7 +3724,13 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 			for( index in 0...offsetCount ) if( previousOffsets[index] != dynamicOffsetScratch[index] ) unchanged = false;
 		}
 		if( unchanged ) return;
+		#if vulkan_cpu_diagnostics
+		final descriptorBindStart = cpuDiagnostics.start();
+		#end
 		command.bindDescriptorSetsNative(compute ? COMPUTE : GRAPHICS, currentShader.layout, 0, setCount, descriptorSetScratch, offsetCount, dynamicOffsetScratch);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(DescriptorBind, descriptorBindStart);
+		#end
 		if( compute ) {
 			if( boundComputeSets.length < setCount ) boundComputeSets = new hl.NativeArray<VkDescriptorSet>(setCount);
 			if( boundComputeOffsets.length < offsetCount ) boundComputeOffsets = new hl.NativeArray<Int>(offsetCount);
@@ -4070,15 +4220,37 @@ static var STAGE_NAME = @:privateAccess "main".toUtf8();
 		if( x == 0 || y == 0 || z == 0 )
 			return;
 		suspendRendering();
+		#if vulkan_cpu_diagnostics
+		final validationStart = cpuDiagnostics.start();
+		#end
 		validateShaderResources(true);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(ResourceChecks, validationStart);
+		final resourcesStart = cpuDiagnostics.start();
+		#end
 		prepareShaderBuffers(true);
 		prepareShaderTextures(true);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(GraphicsResources, resourcesStart);
+		#end
 		final pipeline = computePipelineManager.get(currentShader, currentSubmissionSerial);
 		if( boundComputePipeline != pipeline ) {
+			#if vulkan_cpu_diagnostics
+			final pipelineBindStart = cpuDiagnostics.start();
+			#end
 			command.bindComputePipeline(pipeline.handle);
+			#if vulkan_cpu_diagnostics
+			cpuDiagnostics.record(PipelineBind, pipelineBindStart);
+			#end
 			boundComputePipeline = pipeline;
 		}
+		#if vulkan_cpu_diagnostics
+		final descriptorsStart = cpuDiagnostics.start();
+		#end
 		bindShaderDescriptors(true);
+		#if vulkan_cpu_diagnostics
+		cpuDiagnostics.record(Descriptors, descriptorsStart);
+		#end
 		command.dispatch(x, y, z);
 		if( barrier )
 			memoryBarrier();

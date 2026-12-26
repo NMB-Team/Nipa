@@ -24,6 +24,9 @@ class DescriptorHeapBase {
 	public var allocationSeconds = 0.;
 	public var resetSeconds = 0.;
 	public var resets = 0;
+	#end
+
+	#if (dx12_descriptor_profile || dx12_cpu_diagnostics)
 	public static var copyCalls = 0;
 	public static var copiedDescriptors = 0.;
 	public static var copySeconds = 0.;

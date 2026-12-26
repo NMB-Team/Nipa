@@ -72,6 +72,7 @@ class Renderer extends h3d.scene.Renderer {
 	var opaqueCompare : h3d.pass.PassObject -> h3d.pass.PassObject -> Int;
 
 	var slides = new h3d.pass.ScreenFx(new h3d.shader.pbr.Slides());
+	var slidesLabels : h3d.shader.pbr.Slides.SlidesLabels;
 	var pbrOut = new h3d.pass.ScreenFx(new h3d.shader.ScreenShader());
 	var tonemap = new h3d.pass.ScreenFx(new h3d.shader.pbr.ToneMapping());
 	var depthCopy = new h3d.pass.ScreenFx(new DepthCopy());
@@ -656,6 +657,10 @@ class Renderer extends h3d.scene.Renderer {
 			froxels.dispose();
 			froxels = null;
 		}
+		if( slidesLabels != null ) {
+			slidesLabels.dispose();
+			slidesLabels = null;
+		}
 	}
 
 	function initGlobals() {
@@ -1028,6 +1033,8 @@ class Renderer extends h3d.scene.Renderer {
 			}
 			renderEditorOutline();
 			renderEditorOverlay();
+			if( slides.shader.mode == Full )
+				renderSlidesLabels();
 		case Performance:
 			if( enableFXAA ) {
 				mark("FXAA");
@@ -1048,6 +1055,13 @@ class Renderer extends h3d.scene.Renderer {
 		#end
 	}
 
+	function renderSlidesLabels() {
+		if( slidesLabels == null )
+			slidesLabels = new h3d.shader.pbr.Slides.SlidesLabels();
+		slidesLabels.render(ctx.engine);
+		ctx.setCurrent();
+	}
+
 	override function mark(step : String) {
 		#if render_graph
 		h3d.impl.RenderGraph.mark(step);
@@ -1059,27 +1073,11 @@ class Renderer extends h3d.scene.Renderer {
 		if( e.kind == EPush && e.button == 2 )
 			debugPushPos = { x : e.relX, y : e.relY };
 		var win = hxd.Window.getInstance();
+		var selectedMode = h3d.shader.pbr.Slides.SlidesLabels.getModeAt(e.relX / win.width, e.relY / win.height);
 
-		if( e.kind == ERelease && e.button == 2 && hxd.Math.distance(e.relX-debugPushPos.x,e.relY-debugPushPos.y) < 10 ) {
-			var x = Std.int((e.relX / win.width) * 3);
-			var y = Std.int((e.relY / win.height) * 4);
-			if( slides.shader.mode != Full ) {
-				slides.shader.mode = Full;
-			} else {
-				var a : Array<h3d.shader.pbr.Slides.DebugMode>;
-				if( y == 0 )
-					a = [Albedo,Normal,Depth];
-				else if ( y == 1 )
-					a = [Metalness,Roughness,AO];
-				else if ( y == 2 )
-					a = [Emissive,Shadow,Velocity];
-				else
-					a = [Translucency, Clusters];
-				if( x < a.length )
-					slides.shader.mode = a[x];
-			}
-		}
-		if( e.kind == EWheel && (slides.shader.mode == Shadow || (slides.shader.mode == Full && e.relX > win.width/3 && e.relX < win.width*2/3 && e.relY > win.height*2/4 && e.relY < win.height*3/4)) )
+		if( e.kind == ERelease && e.button == 2 && debugPushPos != null && hxd.Math.distance(e.relX-debugPushPos.x,e.relY-debugPushPos.y) < 10 )
+			slides.shader.mode = slides.shader.mode == Full ? selectedMode : Full;
+		if( e.kind == EWheel && (slides.shader.mode == Shadow || (slides.shader.mode == Full && selectedMode == Shadow)) )
 			debugShadowMapIndex += e.wheelDelta > 0 ? 1 : -1;
 	}
 

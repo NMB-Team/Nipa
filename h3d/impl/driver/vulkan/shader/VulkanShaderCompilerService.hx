@@ -94,8 +94,17 @@ class VulkanShaderCompilerService {
 		#end
 	}
 
+	#if vulkan_cpu_diagnostics
+	var cpuDiagnostics:h3d.impl.driver.DriverCpuDiagnostics;
+	#end
 	public function compile(shader:hxsl.RuntimeShader, abi:VulkanShaderAbi):VulkanCompiledProgramData {
+		#if vulkan_cpu_diagnostics
+		final glslGenerationStart = cpuDiagnostics == null ? 0. : cpuDiagnostics.start();
+		#end
 		final generated = generate(shader, abi);
+		#if vulkan_cpu_diagnostics
+		if( cpuDiagnostics != null ) cpuDiagnostics.record(GlslGeneration, glslGenerationStart);
+		#end
 		final cacheKey = makeCacheKey(shader, abi, generated);
 		final cached = cache.get(cacheKey);
 		if (cached != null) {
@@ -113,10 +122,16 @@ class VulkanShaderCompilerService {
 				optimization, debugInfo, true);
 			final tracing = hxd.MintaTrace.enabled();
 			if (tracing) { hxd.MintaTrace.shaderCompile(); hxd.MintaTrace.begin("nipa.shader", "Shader Compile"); }
+			#if vulkan_cpu_diagnostics
+			final shadercStart = cpuDiagnostics == null ? 0. : cpuDiagnostics.start();
+			#end
 			final result = try compiler.compile(request) catch (error:Dynamic) {
 				if (tracing) hxd.MintaTrace.end("nipa.shader");
 				throw "Failed to compile Vulkan shader:\n" + (miss != null ? miss + "\n" : "") + stage.source + "\n\n" + error;
 			};
+			#if vulkan_cpu_diagnostics
+			if( cpuDiagnostics != null ) cpuDiagnostics.record(ShadercCompile, shadercStart);
+			#end
 			if (tracing) hxd.MintaTrace.end("nipa.shader");
 			if (!result.succeeded) {
 				saveFailureArtifact(stage, cacheKey);
