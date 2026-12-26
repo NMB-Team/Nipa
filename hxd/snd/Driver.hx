@@ -3,12 +3,13 @@ package hxd.snd;
 #if usesys
 typedef SourceHandle = haxe.AudioTypes.SourceHandle;
 typedef BufferHandle = haxe.AudioTypes.BufferHandle;
-#elseif (js && !useal)
-typedef SourceHandle = hxd.snd.webaudio.AudioTypes.SourceHandle;
-typedef BufferHandle = hxd.snd.webaudio.AudioTypes.BufferHandle;
+#elseif (bael && (hl || js))
+typedef SourceHandle = bael.audio.AudioTypes.SourceHandle;
+typedef BufferHandle = bael.audio.AudioTypes.BufferHandle;
 #else
-typedef SourceHandle = hxd.snd.openal.AudioTypes.SourceHandle;
-typedef BufferHandle = hxd.snd.openal.AudioTypes.BufferHandle;
+// headless targets can build without an audio device
+typedef SourceHandle = Dynamic;
+typedef BufferHandle = Dynamic;
 #end
 
 class EffectDriver<T> {
@@ -20,6 +21,8 @@ class EffectDriver<T> {
 	public function bind    (e : T, source : SourceHandle) : Void {};
 	public function apply   (e : T, source : SourceHandle) : Void {};
 	public function unbind  (e : T, source : SourceHandle) : Void {};
+	/** Additional audible time after input PCM ends; zero by default. */
+	public function tailDuration(e:T):Float return 0.;
 }
 
 enum DriverFeature {

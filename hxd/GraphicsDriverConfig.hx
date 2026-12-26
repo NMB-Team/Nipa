@@ -1,6 +1,6 @@
 package hxd;
 
-#if bael
+#if (hl && bael)
 import bael.GraphicsDriver as BaelGraphicsDriver;
 #end
 
@@ -54,7 +54,7 @@ final class GraphicsDriverConfig {
 		#end
 	}
 
-	#if bael
+	#if (hl && bael)
 	@:noCompletion
 	public static function getBaelPreferred():BaelGraphicsDriver {
 		return switch (getCurrentOrDefault()) {

@@ -3,7 +3,7 @@ package hxd;
 import haxe.Int64;
 
 #if hl
-#if bael
+#if (hl && bael)
 import bael.Event;
 import bael.input.Gamepad as GameController;
 import bael.Platform as LPlatform;
@@ -87,7 +87,7 @@ class PadEvent {
 
 class Pad {
 
-	#if bael
+	#if (hl && bael)
 	/**
 		Works with both DualShock and XBox controllers
 	**/
@@ -219,7 +219,7 @@ class Pad {
 	#end
 
 	public static var DEFAULT_CONFIG : PadConfig =
-		#if bael CONFIG_SDL
+		#if (hl && bael) CONFIG_SDL
 		#elseif usesys GameController.CONFIG
 		#elseif js  CONFIG_JS_STD
 		#else ({}:Dynamic) #end;
@@ -289,7 +289,7 @@ class Pad {
 	}
 
 	public function rumble( strength : Float, time_s : Float ){
-		#if bael
+		#if (hl && bael)
 		d.rumble( strength, Std.int(time_s*1000.) );
 		#elseif usesys
 		d.rumble( strength, time_s );
@@ -319,7 +319,7 @@ class Pad {
 
 	function get_name() {
 		if( index < 0 ) return "Dummy GamePad";
-		#if (bael || usesys)
+		#if ((hl && bael) || usesys)
 		return d.name;
 		#elseif js
 		return d.id;
@@ -343,7 +343,7 @@ class Pad {
 	#if js
 	var d : js.html.Gamepad;
 	static var pads : Map<Int, hxd.Pad> = new Map();
-	#elseif (bael || usesys)
+	#elseif ((hl && bael) || usesys)
 	var d : GameController;
 	static var pads : Map<Int, hxd.Pad> = new Map();
 	#end
@@ -357,7 +357,7 @@ class Pad {
 			return;
 		#end
 		waitPad = onPad;
-		#if bael
+		#if (hl && bael)
 		if( !initDone ) {
 			initDone = true;
 			var sticks = LPlatform.getJoysticks();
@@ -414,7 +414,7 @@ class Pad {
 	}
 	#end
 
-	#if bael
+	#if (hl && bael)
 
 	inline function _setAxis( axisId : Int, value : Int ) : Float{
 		var v = value / 0x7FFF;

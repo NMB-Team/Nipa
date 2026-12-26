@@ -1,249 +1,123 @@
 package hxd.snd;
 
-#if hlopenal
-
-import openal.AL;
-import hxd.snd.Manager;
 import hxd.snd.Driver;
 import hxd.System as HSystem;
 
+/** Procedural stereo PCM playback. The callback runs on the Haxe main thread. */
 @:access(hxd.snd.Manager)
-private class ALChannel {
-
-	static var nativeUpdate : haxe.MainLoop.MainEvent;
-	static var nativeChannels : Array<ALChannel>;
-
-	static function updateChannels() {
-		var i = 0;
-		// Should ensure ordering if it was removed during update?
-		for ( chn in nativeChannels ) chn.onUpdate();
-	}
-
-	var manager : Manager;
-	var update : haxe.MainLoop.MainEvent;
-	var native : NativeChannel;
-	var samples : Int;
-
-	var driver : Driver;
-	var buffers : Array<BufferHandle>;
-	var bufPos : Int;
-	var src : SourceHandle;
-
-	var fbuf : haxe.io.Bytes;
-	var ibuf : haxe.io.Bytes;
-
-	public function new(samples, native) {
-		if ( nativeUpdate == null ) {
-			nativeUpdate = haxe.MainLoop.add(updateChannels);
-			nativeUpdate.isBlocking = false;
-			nativeChannels = [];
-		}
-		this.native = native;
-		this.samples = samples;
-
-		this.manager = Manager.get();
-		this.driver = manager.driver;
-
-		buffers = [driver.createBuffer(), driver.createBuffer()];
-		src = driver.createSource();
-		bufPos = 0;
-
-		// AL.sourcef(src,AL.PITCH,1.0);
-		// AL.sourcef(src,AL.GAIN,1.0);
-		fbuf = haxe.io.Bytes.alloc( samples<<3 );
-		ibuf = haxe.io.Bytes.alloc( samples<<2 );
-
-		for ( b in buffers )
-			onSample(b);
-		if( HSystem.isDisplayReady() )
-			forcePlay();
-		else
-			HSystem.onDisplayReady(function() {
-				if( src != null )
-					forcePlay();
-			});
-		nativeChannels.push(this);
-	}
-
-	public function stop() {
-		if ( src != null ) {
-			nativeChannels.remove(this);
-			driver.stopSource(src);
-			driver.destroySource(src);
-			for (buf in buffers)
-				driver.destroyBuffer(buf);
-			src = null;
-			buffers = null;
-		}
-	}
-
-	@:noDebug function onSample( buf : BufferHandle ) {
-		@:privateAccess native.onSample(haxe.io.Float32Array.fromBytes(fbuf));
-
-		// Convert Float32 to Int16
-		for ( i in 0...samples << 1 ) {
-			var v = Std.int(fbuf.getFloat(i << 2) * 0x7FFF);
-			ibuf.set( i<<1, v );
-			ibuf.set( (i<<1) + 1, v>>>8 );
-		}
-		driver.setBufferData(buf, ibuf, ibuf.length, I16, 2, Manager.STREAM_BUFFER_SAMPLE_COUNT);
-		driver.queueBuffer(src, buf, 0, false);
-	}
-
-	inline function forcePlay() {
-		if (!src.playing) driver.playSource(src);
-	}
-
-	function onUpdate(){
-		var cnt = driver.getProcessedBuffers(src);
-		while (cnt > 0)
-		{
-			cnt--;
-			var buf = buffers[bufPos];
-			driver.unqueueBuffer(src, buf);
-			onSample(buf);
-			forcePlay();
-			if (++bufPos == buffers.length) bufPos = 0;
-		}
-	}
-}
-
-#end
+@:allow(hxd.snd.Manager)
 class NativeChannel {
+	static var channels:Array<NativeChannel> = [];
+	static var update:haxe.MainLoop.MainEvent;
 
-	#if js
-	// Avoid excessive buffer allocation when playing many sounds.
-	// bufferSamples is constant and never change at runtime, so it's safe to use general pool.
-	static var bufferPool : Array<haxe.io.Float32Array> = new Array();
+	var driver:Driver;
+	var src:SourceHandle;
+	var buffers:Array<BufferHandle>;
+	var output:haxe.io.Float32Array;
+	var started = false;
 
-	var front : js.html.audio.AudioBuffer;
-	var back : js.html.audio.AudioBuffer;
-	var current : js.html.audio.AudioBufferSourceNode;
-	var queued : js.html.audio.AudioBufferSourceNode;
-	var time : Float; // Mandatory for proper buffer sync, otherwise produces gaps in playback due to innacurate timings.
-	var tmpBuffer : haxe.io.Float32Array;
-	var gain : js.html.audio.GainNode;
-	var started : Bool = false;
-	#elseif hlopenal
-	var channel : ALChannel;
-	#end
-	public var bufferSamples(default, null) : Int;
+	public var bufferSamples(default, null):Int;
+	public var sampleRate(default, null):Int = 44100;
 
-	public function new( bufferSamples : Int ) {
+	public function new(bufferSamples:Int) {
+		if (bufferSamples <= 0) throw "Invalid audio buffer size";
+
 		this.bufferSamples = bufferSamples;
-		#if js
-		var ctx = hxd.snd.webaudio.Context.get();
+		#if (bael && (hl || js) && !usesys)
+		driver = Manager.get().driver;
 
-		var rate = Std.int(ctx.sampleRate);
-		front = hxd.snd.webaudio.Context.getBuffer(2, bufferSamples, rate);
-		back = hxd.snd.webaudio.Context.getBuffer(2, bufferSamples, rate);
+		if (driver == null) return;
 
-		if ( bufferPool.length > 0 ) tmpBuffer = bufferPool.pop();
-		else tmpBuffer = new haxe.io.Float32Array(bufferSamples * 2);
+		sampleRate = (cast driver : hxd.snd.bael.Driver).getSampleRate();
+		output = new haxe.io.Float32Array(bufferSamples * 2);
+		src = driver.createSource();
+		buffers = [];
 
-		gain = hxd.snd.webaudio.Context.getGain();
-		gain.connect(hxd.snd.webaudio.Context.destination);
+		// queue about 50 ms of audio to cover slow frames
+		final count = Std.int(Math.max(2, Math.min(64, Math.ceil(sampleRate * .05 / bufferSamples))));
 
-		fill(front);
-		fill(back);
+		try {
+			for (_ in 0...count) {
+				final b = driver.createBuffer();
+				buffers.push(b);
+				fill(b);
 
-		current = ctx.createBufferSource();
-		current.buffer = front;
-		current.addEventListener("ended", swap);
-		current.connect(gain);
-		queued = ctx.createBufferSource();
-		queued.buffer = back;
-		queued.addEventListener("ended", swap);
-		queued.connect(gain);
+				if (src == null) return;
+			}
+		} catch (e:Dynamic) {
+			stop();
 
-		if( HSystem.isDisplayReady() )
-			start();
-		else
-			HSystem.onDisplayReady(start);
+			throw e;
+		}
 
-		#elseif hlopenal
-		channel = new ALChannel(bufferSamples, this);
+		if (HSystem.isDisplayReady()) start();
+		else HSystem.onDisplayReady(start);
+
+		channels.push(this);
+
+		if (update == null) {
+			update = haxe.MainLoop.add(function() {
+				for (c in channels.copy()) c.onUpdate();
+			});
+			update.isBlocking = false;
+		}
 		#end
 	}
-
-	#if js
 
 	function start() {
-		if( started || current == null )
-			return;
-		started = true;
-		var currTime : Float = hxd.snd.webaudio.Context.get().currentTime;
-		current.start(currTime);
-		time = currTime + front.duration;
-		queued.start(time);
-	}
-
-	function swap( event : js.html.Event ) {
-		var tmp = front;
-		front = back;
-		back = tmp;
-		fill(tmp);
-
-		current.removeEventListener("ended", swap);
-		// current.disconnect(); // Should not be required as it's a one-shot object by design.
-		current = queued;
-		var ctx = hxd.snd.webaudio.Context.get();
-		queued = ctx.createBufferSource();
-		queued.buffer = tmp;
-		queued.addEventListener("ended", swap);
-		queued.connect(gain);
-
-		time += front.duration;
-		queued.start(time);
-	}
-
-	inline function fill( buffer : js.html.audio.AudioBuffer ) {
-		onSample(tmpBuffer);
-		// split the channels and copy to output
-		var r = 0;
-		var left = buffer.getChannelData(0);
-		var right = buffer.getChannelData(1);
-		for ( i in 0...bufferSamples )
-		{
-			left[i] = tmpBuffer[r++];
-			right[i] = tmpBuffer[r++];
+		if (src != null && !started) {
+			started = true;
+			driver.playSource(src);
 		}
 	}
 
-	#end
+	function fill(b:BufferHandle) {
+		onSample(output);
 
-	function onSample( out : haxe.io.Float32Array ) {
+		if (src == null) return;
+
+		final bytes = output.view.buffer;
+		driver.setBufferData(b, bytes, bufferSamples * 8, F32, 2, sampleRate);
+		driver.queueBuffer(src, b, 0, false);
 	}
+
+	function onUpdate() {
+		if (!started || src == null) return;
+
+		final processed = driver.getProcessedBuffers(src);
+
+		for (_ in 0...processed) {
+			if (src == null) return;
+
+			final b = buffers.shift();
+			driver.unqueueBuffer(src, b);
+			buffers.push(b);
+			fill(b);
+		}
+	}
+
+	function onSample(out:haxe.io.Float32Array) {}
 
 	public function stop() {
-		#if js
-		if ( front != null ) {
-			current.removeEventListener("ended", swap);
-			current.stop();
-			current.disconnect();
-			current = null;
+		if (src == null) return;
 
-			queued.removeEventListener("ended", swap);
-			queued.disconnect();
-			queued.stop();
-			queued = null;
+		channels.remove(this);
+		driver.stopSource(src);
+		driver.destroySource(src);
+		src = null;
 
-			gain.disconnect();
-			hxd.snd.webaudio.Context.putGain(gain);
-			gain = null;
+		for (buffer in buffers) driver.destroyBuffer(buffer);
+		buffers = [];
+		output = null;
+		started = false;
 
-			hxd.snd.webaudio.Context.putBuffer(front);
-			hxd.snd.webaudio.Context.putBuffer(back);
-
-			bufferPool.push(tmpBuffer);
-			tmpBuffer = null;
+		if (channels.length == 0 && update != null) {
+			update.stop();
+			update = null;
 		}
-		#elseif hlopenal
-		if( channel != null ) {
-			channel.stop();
-			channel = null;
-		}
-		#end
 	}
 
+	static function stopAll() {
+		for (channel in channels.copy()) channel.stop();
+	}
 }

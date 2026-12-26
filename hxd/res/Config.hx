@@ -21,7 +21,7 @@ class Config {
 		"ttf" => "hxd.res.Font",
 		"fnt" => "hxd.res.BitmapFont",
 		"bdf" => "hxd.res.BDFFont",
-		"wav,mp3,ogg" => "hxd.res.Sound",
+		"wav,mp3,ogg,flac,opus,aiff,aif" => "hxd.res.Sound",
 		"tmx" => "hxd.res.TiledMap",
 		"atlas" => "hxd.res.Atlas",
 		"grd" => "hxd.res.Gradients",

@@ -2,9 +2,9 @@
 	"name" : "nipa",
 	"url" : "https://github.com/NMB-Team/Nipa",
 	"license" : "BSD",
-    "description" : "The GPU Game Framework",
+    "description" : "The Game Engine",
     "version" : "2.2.0",
 	"releasenote" : "See CHANGELOG.md",
-	"contributors" : ["ncannasse"],
-	"dependencies" : { "format" : "" }
+	"contributors" : ["dtwotwo"],
+	"dependencies" : { "format" : "", "bael" : "" }
 }

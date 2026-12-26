@@ -24,7 +24,7 @@ private typedef Uniform = js.html.webgl.UniformLocation;
 private typedef Program = js.html.webgl.Program;
 private typedef GLShader = js.html.webgl.Shader;
 private typedef Framebuffer = js.html.webgl.Framebuffer;
-#elseif bael
+#elseif (hl && bael)
 import bael.opengl.OpenGL;
 #if hl
 import bael.opengl.resource.BindlessTextures;
@@ -57,12 +57,12 @@ private typedef ShaderCompiler = hxsl.GlslOut;
 #end
 
 @:access(h3d.impl.Shader)
-#if (bael||usegl)
+#if ((hl && bael)||usegl)
 @:build(h3d.impl.MacroHelper.replaceGL())
 #end
 class OpenGLDriver extends Driver {
 
-	#if bael
+	#if (hl && bael)
 	var context : OpenGL;
 	var contextFeatures : Map<Feature, Bool>;
 	var supportsTimerQueries = false;
@@ -87,7 +87,7 @@ class OpenGLDriver extends Driver {
 	public static var ALLOW_WEBGL2 = true;
 	#end
 
-	#if (bael||usegl)
+	#if ((hl && bael)||usegl)
 	var commonVA : VertexArray;
 	#end
 
@@ -136,7 +136,7 @@ class OpenGLDriver extends Driver {
 	var hasDepthClamp = #if js false #else true #end;
 	static inline var DEPTH_CLAMP = #if js 0x864F #else GL.DEPTH_CLAMP #end;
 
-	#if bael
+	#if (hl && bael)
 	var supportsIndirectCount = false;
 	public static var hasMultiIndirectCount(get, set) : Bool;
 
@@ -173,7 +173,7 @@ class OpenGLDriver extends Driver {
 	public static var outOfMemoryCheck = #if js false #else true #end;
 
 	public function new(antiAlias=0) {
-		#if bael
+		#if (hl && bael)
 		var nativeWindow = hxd.Window.getInstance().platformWindow;
 		context = OpenGL.create(nativeWindow, {
 			minimumMajor: computeEnabled ? 4 : 2,
@@ -210,7 +210,7 @@ class OpenGLDriver extends Driver {
 		defStencil = new Stencil();
 		frame = hxd.Timer.frameCount;
 
-		var version : String = #if bael gl.getString(GL.VERSION) #else gl.getParameter(GL.VERSION) #end;
+		var version : String = #if (hl && bael) gl.getString(GL.VERSION) #else gl.getParameter(GL.VERSION) #end;
 		var esVersion = ~/ES ([0-9]+\.[0-9]+)/;
 		if( esVersion.match(version) )
 			glES = Std.parseFloat(esVersion.matched(1));
@@ -220,7 +220,7 @@ class OpenGLDriver extends Driver {
 				glVersion = Std.parseFloat(desktopVersion.matched(0));
 		}
 
-		#if bael
+		#if (hl && bael)
 		hasMultiIndirect = gl.getConfigParameter(GL.SUPPORTS_MULTI_DRAW_INDIRECT) != 0;
 		hasDepthClamp = gl.getConfigParameter(GL.SUPPORTS_DEPTH_CLAMP) != 0;
 		maxCompressedTexturesSupport = gl.hasExtension("GL_EXT_texture_compression_s3tc") ? 3 : 0;
@@ -231,7 +231,7 @@ class OpenGLDriver extends Driver {
 		isIntelGpu = ~/intel.*(graphics|gpu)/.match(driver);
 		#end
 
-		#if bael
+		#if (hl && bael)
 		supportsIndirectCount = gl.getConfigParameter(GL.SUPPORTS_INDIRECT_COUNT) != 0;
 		supportsTimerQueries = gl.getConfigParameter(GL.SUPPORTS_TIMER_QUERIES) != 0 &&
 			(glES == null ? glVersion >= 3.3 || gl.hasExtension("GL_ARB_timer_query") : gl.hasExtension("GL_EXT_disjoint_timer_query"));
@@ -248,9 +248,9 @@ class OpenGLDriver extends Driver {
 		#end
 
 		try {
-			maxFragmentTexture = #if bael gl.getConfigParameter(GL.MAX_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_TEXTURE_IMAGE_UNITS) #end;
-			maxVertexTexture   = #if bael gl.getConfigParameter(GL.MAX_VERTEX_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_VERTEX_TEXTURE_IMAGE_UNITS) #end;
-			maxCombinedTexture = #if bael gl.getConfigParameter(GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS) #end;
+			maxFragmentTexture = #if (hl && bael) gl.getConfigParameter(GL.MAX_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_TEXTURE_IMAGE_UNITS) #end;
+			maxVertexTexture   = #if (hl && bael) gl.getConfigParameter(GL.MAX_VERTEX_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_VERTEX_TEXTURE_IMAGE_UNITS) #end;
+			maxCombinedTexture = #if (hl && bael) gl.getConfigParameter(GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS) #else gl.getParameter(GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS) #end;
 			textureCheckEnabled = true;
 		} catch(e) {
 			textureCheckEnabled = false;
@@ -264,7 +264,7 @@ class OpenGLDriver extends Driver {
 		#end
 
 		var reg = ~/[0-9]+\.[0-9]+/;
-		var shadingLanguageVersion : String = #if bael gl.getString(GL.SHADING_LANGUAGE_VERSION) #else gl.getParameter(GL.SHADING_LANGUAGE_VERSION) #end;
+		var shadingLanguageVersion : String = #if (hl && bael) gl.getString(GL.SHADING_LANGUAGE_VERSION) #else gl.getParameter(GL.SHADING_LANGUAGE_VERSION) #end;
 		if( reg.match(shadingLanguageVersion) ) {
 			#if js
 			glES = Std.parseFloat(reg.matched(0));
@@ -272,7 +272,7 @@ class OpenGLDriver extends Driver {
 			shaderVersion = Math.round( Std.parseFloat(reg.matched(0)) * 100 );
 		}
 
-		#if bael
+		#if (hl && bael)
 		if( computeEnabled && gl.getConfigParameter(GL.SUPPORTS_COMPUTE) == 0 )
 			throw "Compute shaders are not supported by this OpenGL context";
 		#end
@@ -299,14 +299,14 @@ class OpenGLDriver extends Driver {
 		#end
 		gl.pixelStorei(GL.PACK_ALIGNMENT, 1);
 		gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
-		#if bael
+		#if (hl && bael)
 		contextFeatures = [for( feature in Type.allEnums(Feature) ) feature => hasFeature(feature)];
 		#end
 	}
 
 	static var computeEnabled : Bool = false;
 	public static function enableComputeShaders() {
-		#if bael
+		#if (hl && bael)
 		computeEnabled = true;
 		#else
 		throw "enableComputeShaders() requires bael 1.15+";
@@ -315,7 +315,7 @@ class OpenGLDriver extends Driver {
 
 	@:allow(h3d.impl.driver.DriverFactory)
 	static function onFeatureRequested( f : Feature ) : Bool {
-		#if bael
+		#if (hl && bael)
 		if( f != ComputeShaders ) return false;
 		if( @:privateAccess bael.Window.windows.length > 0 )
 			throw "Driver.requestFeature(ComputeShaders) must be called before the window is created";
@@ -349,7 +349,7 @@ class OpenGLDriver extends Driver {
 	override function begin(frame) {
 		drawBufferCount = -1;
 
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		if (gl.isContextLost()) throw "OpenGL context lost; recovery is not implemented";
 		#end
@@ -382,11 +382,11 @@ class OpenGLDriver extends Driver {
 	}
 
 	override public function getDriverName(details:Bool) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
-		var render = #if bael gl.getString(GL.RENDERER) #else gl.getParameter(GL.RENDERER) #end;
+		var render = #if (hl && bael) gl.getString(GL.RENDERER) #else gl.getParameter(GL.RENDERER) #end;
 		if( details )
 			render = getRendererName() + " " + render;
 		else
@@ -398,11 +398,11 @@ class OpenGLDriver extends Driver {
 	}
 
 	override public function getRendererName(includeHardwareVersion:Bool = true) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
-		var version : String = #if bael gl.getString(GL.VERSION) #else gl.getParameter(GL.VERSION) #end;
+		var version : String = #if (hl && bael) gl.getString(GL.VERSION) #else gl.getParameter(GL.VERSION) #end;
 		var versionPattern = ~/[0-9]+\.[0-9]+/;
 		var renderer = version.indexOf("WebGL") >= 0 ? "WebGL" : version.indexOf("ES") >= 0 ? "OpenGL ES" : "OpenGL";
 		if( versionPattern.match(version) )
@@ -411,7 +411,7 @@ class OpenGLDriver extends Driver {
 		if( !includeHardwareVersion )
 			return renderer;
 
-		final shadingLanguageVersion : String = #if bael gl.getString(GL.SHADING_LANGUAGE_VERSION) #else gl.getParameter(GL.SHADING_LANGUAGE_VERSION) #end;
+		final shadingLanguageVersion : String = #if (hl && bael) gl.getString(GL.SHADING_LANGUAGE_VERSION) #else gl.getParameter(GL.SHADING_LANGUAGE_VERSION) #end;
 		if( versionPattern.match(shadingLanguageVersion) )
 			renderer += " (GLSL " + versionPattern.matched(0) + ")";
 
@@ -483,7 +483,7 @@ class OpenGLDriver extends Driver {
 					case [T3D, false]: GL.TEXTURE_3D;
 					case [TCube, false]: GL.TEXTURE_CUBE_MAP;
 					case [T2D, true]: GL.TEXTURE_2D_ARRAY;
-					#if bael
+					#if (hl && bael)
 					case [T1D, false]: GL.TEXTURE_1D;
 					case [T1D, true]: GL.TEXTURE_1D_ARRAY;
 					case [TCube, true]: GL.TEXTURE_CUBE_MAP_ARRAY;
@@ -634,7 +634,7 @@ class OpenGLDriver extends Driver {
 			}
 
 			p.p = gl.createProgram();
-			#if ((bael || usegl) && !hlmesa)
+			#if (((hl && bael) || usegl) && !hlmesa)
 			if( glES == null && shaderVersion >= 130 && shader.fragment != null ) {
 				var outCount = 0;
 				for( v in shader.fragment.data.vars )
@@ -665,7 +665,7 @@ class OpenGLDriver extends Driver {
 				gl.deleteShader(p.fragment.s);
 			if( log != null ) {
 				gl.deleteProgram(p.p);
-				#if bael
+				#if (hl && bael)
 				/*
 					Tentative patch on some driver that report an higher shader version that it's allowed to use.
 				*/
@@ -981,7 +981,7 @@ class OpenGLDriver extends Driver {
 			return;
 
 		var wireframe = bits & Pass.wireframe_mask != 0;
-		#if bael
+		#if (hl && bael)
 		if ( wireframe ) {
 			gl.polygonMode(GL.FRONT_AND_BACK, GL.LINE);
 			// Force set to cull = None
@@ -1124,7 +1124,7 @@ class OpenGLDriver extends Driver {
 		if( color != null ) {
 			gl.colorMask(true, true, true, true);
 			curColorMask = 15;
-			#if bael
+			#if (hl && bael)
 			// clear does not take gamma correction into account in GL/Windows
 			if( curTarget != null && curTarget.isSRGB() )
 				gl.clearColor(Math.pow(color.r, 1/2.2), Math.pow(color.g, 1/2.2), Math.pow(color.b, 1/2.2), color.a);
@@ -1150,7 +1150,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function resize(width, height) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 		#if js
@@ -1212,7 +1212,7 @@ class OpenGLDriver extends Driver {
 		case GL.TEXTURE_3D: "TEXTURE_3D";
 		case GL.TEXTURE_CUBE_MAP: "TEXTURE_CUBE_MAP";
 		case GL.TEXTURE_2D_ARRAY: "TEXTURE_2D_ARRAY";
-		#if bael
+		#if (hl && bael)
 		case GL.TEXTURE_CUBE_MAP_ARRAY: "TEXTURE_CUBE_MAP_ARRAY";
 		#end
 		default: "UNKNOWN_TEXTURE_TYPE";
@@ -1224,12 +1224,12 @@ class OpenGLDriver extends Driver {
 			return GL.TEXTURE_3D;
 		var isArray = t.flags.has(IsArray);
 		if( t.flags.has(Cube) )
-			return #if bael isArray ? GL.TEXTURE_CUBE_MAP_ARRAY : #end GL.TEXTURE_CUBE_MAP;
+			return #if (hl && bael) isArray ? GL.TEXTURE_CUBE_MAP_ARRAY : #end GL.TEXTURE_CUBE_MAP;
 		return isArray ? GL.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
 	}
 
 	override function allocTexture( t : h3d.mat.Texture ) : Texture {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1339,7 +1339,7 @@ class OpenGLDriver extends Driver {
 			return false;
 		}
 
-		#if (js || bael)
+		#if (js || (hl && bael))
 		gl.texParameteri(bind, GL.TEXTURE_BASE_LEVEL, t.startingMip > r ? t.startingMip - r : 0);
 		gl.texParameteri(bind, GL.TEXTURE_MAX_LEVEL, mipCount - 1);
 		#end
@@ -1407,7 +1407,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function allocDepthBuffer( t : h3d.mat.Texture ) : Texture {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1442,7 +1442,7 @@ class OpenGLDriver extends Driver {
 		bael.opengl.internal.OpenGLBindings.objectLabel(0x1702, cast tt.t, t.name == null ? "Nipa texture" : t.name);
 		#end
 
-		#if (js || bael)
+		#if (js || (hl && bael))
 		gl.texParameteri(tt.bind, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
 		gl.texParameteri(tt.bind, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
 		gl.texParameteri(tt.bind, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
@@ -1481,7 +1481,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function allocBuffer( b : h3d.Buffer ) : GPUBuffer {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1520,7 +1520,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function disposeTexture( t : h3d.mat.Texture ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1540,7 +1540,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function disposeBuffer( b : h3d.Buffer ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1643,9 +1643,9 @@ class OpenGLDriver extends Driver {
 	}
 	#end
 
-	#if bael
+	#if (hl && bael)
 	override function setResidentMip( t : h3d.mat.Texture, mip : Int ) : Bool {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1679,7 +1679,7 @@ class OpenGLDriver extends Driver {
 
 	override function generateMipMaps( t : h3d.mat.Texture ) {
 		@:privateAccess t.arrayBatchRevision++;
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1691,7 +1691,7 @@ class OpenGLDriver extends Driver {
 
 	override function uploadTextureBitmap( t : h3d.mat.Texture, bmp : hxd.BitmapData, mipLevel : Int, side : Int ) {
 		@:privateAccess t.arrayBatchRevision++;
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1724,7 +1724,7 @@ class OpenGLDriver extends Driver {
 
 	override function uploadTexturePixels( t : h3d.mat.Texture, pixels : hxd.Pixels, mipLevel : Int, side : Int ) {
 		@:privateAccess t.arrayBatchRevision++;
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1752,21 +1752,21 @@ class OpenGLDriver extends Driver {
 		var stream = streamData(pixels.bytes.getData(),pixels.offset,dataLen);
 		if( t.format.match(S3TC(_)) ) {
 			if( t.flags.has(IsArray) || t.flags.has(Is3D) )
-				#if bael
+				#if (hl && bael)
 				gl.compressedTexSubImage3D(face, mipLevel, 0, 0, side, pixels.width, pixels.height, 1, t.t.internalFmt, dataLen, stream);
 				#else throw "TextureArray support requires bael 1.12+"; #end
 			else
 				gl.compressedTexImage2D(face, mipLevel, t.t.internalFmt, pixels.width, pixels.height, 0, dataLen, stream);
 		} else {
 			if( t.flags.has(IsArray) || t.flags.has(Is3D) )
-				#if bael
+				#if (hl && bael)
 				gl.texSubImage3D(face, mipLevel, 0, 0, side, pixels.width, pixels.height, 1, getChannels(t.t), t.t.pixelFmt, stream);
 				#else throw "TextureArray support requires bael 1.12+"; #end
-			else if( #if bael pixels.width == storageWidth && pixels.height == storageHeight #else false #end )
+			else if( #if (hl && bael) pixels.width == storageWidth && pixels.height == storageHeight #else false #end )
 				gl.texSubImage2D(face, mipLevel, 0, 0, pixels.width, pixels.height, getChannels(t.t), t.t.pixelFmt, stream);
 			else {
 				gl.texImage2D(face, mipLevel, t.t.internalFmt, pixels.width, pixels.height, 0, getChannels(t.t), t.t.pixelFmt, stream);
-				#if bael
+				#if (hl && bael)
 				if( t.t.uploadSizes == null ) t.t.uploadSizes = [];
 				t.t.uploadSizes.set(storageKey, { width : pixels.width, height : pixels.height });
 				#end
@@ -1829,7 +1829,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadBufferData( b : h3d.Buffer, startVertex : Int, vertexCount : Int, buf : hxd.FloatBuffer, bufPos : Int ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1851,7 +1851,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadBufferBytes( b : h3d.Buffer, startVertex : Int, vertexCount : Int, buf : haxe.io.Bytes, bufPos : Int ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1872,7 +1872,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function readBufferBytes(b:h3d.Buffer, startVertex:Int, vertexCount:Int, buf:haxe.io.Bytes, bufPos:Int) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -1943,7 +1943,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadIndexData( i : h3d.Buffer, startIndice : Int, indiceCount : Int, buf : hxd.IndexBuffer, bufPos : Int ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2043,7 +2043,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function allocInstanceBuffer( b : InstanceBuffer, bytes : haxe.io.Bytes ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2051,7 +2051,7 @@ class OpenGLDriver extends Driver {
 		if( hasMultiIndirect ) {
 			var buf = gl.createBuffer();
 			gl.bindBuffer(GL.DRAW_INDIRECT_BUFFER, buf);
-			#if bael
+			#if (hl && bael)
 			bael.opengl.internal.OpenGLBindings.objectLabel(0x82E0, cast buf, "Nipa indirect buffer");
 			#end
 			gl.bufferData(GL.DRAW_INDIRECT_BUFFER, b.commandCount * 20, streamData(bytes.getData(),0, b.commandCount * 20), GL.DYNAMIC_DRAW);
@@ -2078,7 +2078,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function uploadInstanceBufferBytes(b : InstanceBuffer, startVertex : Int, vertexCount : Int, buf : haxe.io.Bytes, bufPos : Int ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2099,7 +2099,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function disposeInstanceBuffer(b:InstanceBuffer) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2125,7 +2125,7 @@ class OpenGLDriver extends Driver {
 		#if !js
 		if( commands.data != null && !hasMultiIndirect )
 			throw "GPU indirect drawing is not supported by this OpenGL context";
-		#if bael
+		#if (hl && bael)
 		if( commands.countBuffer != null && !supportsIndirectCount )
 			throw "Indirect-count drawing is not supported by this OpenGL context";
 		#end
@@ -2138,7 +2138,7 @@ class OpenGLDriver extends Driver {
 				var commandOffset : hl.Bytes = hl.Api.unsafeCast(haxe.Int64.make(0, commands.offset * InstanceBuffer.ELEMENT_SIZE));
 			#end
 			gl.bindBuffer(GL.DRAW_INDIRECT_BUFFER, commands.data);
-			#if bael
+			#if (hl && bael)
 			if ( commands.countBuffer != null && supportsIndirectCount ) {
 				#if (haxe_ver < 5)
 					var arr = new hl.NativeArray<Int>(1);
@@ -2172,7 +2172,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function present() {
-		#if bael
+		#if (hl && bael)
 		context.setPresentMode(cast hxd.Window.getInstance().presentMode);
 		#if hl
 		var presentStart = profilePresent ? haxe.Timer.stamp() : 0.;
@@ -2190,7 +2190,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function isDisposed() {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		if (gl.isContextLost()) throw "OpenGL context lost; recovery is not implemented";
 		return false;
@@ -2221,7 +2221,7 @@ class OpenGLDriver extends Driver {
 			gl.drawBuffers(CBUFFERS[k]);
 		else if( mrtExt != null )
 			mrtExt.drawBuffersWEBGL(CBUFFERS[k]);
-		#elseif (bael || usegl)
+		#elseif ((hl && bael) || usegl)
 		gl.drawBuffers(k, CBUFFERS);
 		#end
 	}
@@ -2237,7 +2237,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function capturePixels(tex:h3d.mat.Texture, layer:Int, mipLevel:Int, ?region:h2d.col.IBounds) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2294,7 +2294,7 @@ class OpenGLDriver extends Driver {
 
 	#if gl_validation
 	function validateFramebuffer(configuration:String) {
-		#if (js || bael || usegl)
+		#if (js || (hl && bael) || usegl)
 		var status = gl.checkFramebufferStatus(GL.FRAMEBUFFER);
 		if (status != GL.FRAMEBUFFER_COMPLETE)
 			throw "Incomplete OpenGL framebuffer: status=0x" + StringTools.hex(status) + " " + configuration;
@@ -2364,7 +2364,7 @@ class OpenGLDriver extends Driver {
 		for( i in 0...boundTextures.length )
 			boundTextures[i] = null;
 
-		#if bael
+		#if (hl && bael)
 		setDrawBuffers(1);
 		gl.readBuffer(GL.COLOR_ATTACHMENT0);
 		#end
@@ -2452,7 +2452,7 @@ class OpenGLDriver extends Driver {
 		for( i in 0...boundTextures.length )
 			boundTextures[i] = null;
 
-		#if bael
+		#if (hl && bael)
 		setDrawBuffers(0);
 		gl.readBuffer(GL.NONE);
 		#end
@@ -2482,7 +2482,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function init( onCreate : Bool -> Void, forceSoftware = false ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 		#if js
@@ -2502,7 +2502,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function hasFeature( f : Feature ) : Bool {
-		#if bael
+		#if (hl && bael)
 		if( contextFeatures != null ) return contextFeatures.get(f);
 		#end
 		#if js
@@ -2512,13 +2512,13 @@ class OpenGLDriver extends Driver {
 		case HardwareAccelerated, AllocDepthBuffer, BottomLeftCoords:
 			true;
 		case ResidentMips:
-			#if bael glES == null && shaderVersion >= 430 #else false #end;
+			#if (hl && bael) glES == null && shaderVersion >= 430 #else false #end;
 		case DepthTextureArray:
 			glES == null ? glVersion >= 3 : glES >= 3;
 		case DepthClamp:
 			hasDepthClamp;
 		case ComputeShaders:
-			#if (bael && hl_ver >= version("1.15.0"))
+			#if ((hl && bael) && hl_ver >= version("1.15.0"))
 			gl.getConfigParameter(GL.SUPPORTS_COMPUTE) != 0;
 			#else
 			false;
@@ -2542,7 +2542,7 @@ class OpenGLDriver extends Driver {
 				? glES >= 3
 				: glVersion >= 2;
 		case Queries:
-			#if bael glES == null && glVersion >= 1.5; #else
+			#if (hl && bael) glES == null && glVersion >= 1.5; #else
 			glES != null ? glES >= 3 : glVersion >= 1.5;
 			#end
 		case SRGBTextures:
@@ -2552,7 +2552,7 @@ class OpenGLDriver extends Driver {
 		case ShaderModel3:
 			glES != null ? glES >= 3 : shaderVersion >= 130;
 		case InstancedRendering:
-			#if bael gl.getConfigParameter(GL.SUPPORTS_INSTANCING) != 0; #else
+			#if (hl && bael) gl.getConfigParameter(GL.SUPPORTS_INSTANCING) != 0; #else
 			glES != null
 				? glES >= 3
 				: glVersion >= 3.3 || gl.hasExtension("GL_ARB_instanced_arrays") && gl.hasExtension("GL_ARB_draw_instanced");
@@ -2635,7 +2635,7 @@ class OpenGLDriver extends Driver {
 	#end
 
 	override function captureRenderBuffer( pixels : hxd.Pixels ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2683,7 +2683,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function allocQuery(kind:QueryKind) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 
 		if( (kind == TimeElapsed || kind == TimeStamp) && !supportsTimerQueries )
@@ -2698,7 +2698,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function deleteQuery( q : Query ) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2729,7 +2729,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function queryResultAvailable(q:Query) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2737,7 +2737,7 @@ class OpenGLDriver extends Driver {
 	}
 
 	override function queryResult(q:Query) {
-		#if bael
+		#if (hl && bael)
 		context.makeCurrent();
 		#end
 
@@ -2837,7 +2837,7 @@ class OpenGLDriver extends Driver {
 	];
 
 	static var CBUFFERS =
-		#if (bael || usegl)
+		#if ((hl && bael) || usegl)
 			hl.Bytes.getArray([for( i in 0...32 ) GL.COLOR_ATTACHMENT0 + i]);
 		#elseif js
 			[for( i in 0...32 ) [for( k in 0...i ) GL.COLOR_ATTACHMENT0 + k]];

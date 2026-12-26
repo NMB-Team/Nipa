@@ -17,6 +17,11 @@ class Source {
 	public var playing = false;
 	public var start   = 0;
 
+	// effects can keep ringing after the channel ends
+	public var tailEffects:Array<Effect>;
+	public var tailUntil:Float = 0.;
+	public var tailGroup:SoundGroup;
+
 	public var streamSound : hxd.res.Sound;
 	public var streamBuffer : haxe.io.Bytes;
 	public var streamStart : Int;
@@ -66,6 +71,8 @@ class Manager {
 	public static var MAX_SOURCES                = 16;
 	public static var SOUND_BUFFER_CACHE_SIZE    = 256;
 	public static var VIRTUAL_VOLUME_THRESHOLD   = 1e-5;
+	/** Maximum time an ended voice may remain reserved for an effect tail. */
+	public static var MAX_EFFECT_TAIL_DURATION = 20.5;
 
 	/**
 		Allows to decode big streaming buffers over X split frames. 0 to disable
@@ -103,12 +110,12 @@ class Manager {
 		try {
 			#if usesys
 			driver = new haxe.AudioTypes.SoundDriver();
-			#elseif (js && !useal)
-			driver = new hxd.snd.webaudio.Driver();
+			#elseif (bael && (hl || js))
+			driver = new hxd.snd.bael.Driver();
 			#else
-			driver = new hxd.snd.openal.Driver();
+			driver = null;
 			#end
-		} catch(e : String) {
+		} catch(e : Dynamic) {
 			driver = null;
 		}
 
@@ -176,6 +183,15 @@ class Manager {
 	public function stopAll() {
 		while( channels != null )
 			channels.stop();
+		stopTails();
+	}
+
+	function stopTails(?groupName:String) {
+		if (sources == null) return;
+
+		for (s in sources)
+			if (s.tailEffects != null && (groupName == null || s.tailGroup != null && s.tailGroup.name == groupName))
+				releaseSource(s);
 	}
 
 	public function stopAllNotLooping() {
@@ -185,6 +201,8 @@ class Manager {
 			if( !c.loop ) c.stop();
 			c = n;
 		}
+
+		stopTails();
 	}
 
 	public function stopByName( name : String ) {
@@ -194,6 +212,8 @@ class Manager {
 			if( c.soundGroup != null && c.soundGroup.name == name ) c.stop();
 			c = n;
 		}
+
+		stopTails(name);
 	}
 
 	/**
@@ -227,6 +247,7 @@ class Manager {
 
 	public function dispose() {
 		stopAll();
+		NativeChannel.stopAll();
 
 		if (driver != null) {
 			for (s in sources)           s.dispose();
@@ -309,9 +330,12 @@ class Manager {
 				if( c.currentFade != null ) c.currentFade.start += timeOffset;
 				c = c.next;
 			}
-			for( s in sources )
+
+			if (sources != null) for( s in sources ) {
+				if (s.tailEffects != null) s.tailUntil += timeOffset;
 				for( b in s.buffers )
 					b.lastStop += timeOffset;
+			}
 			timeOffset = 0;
 		}
 		now = haxe.Timer.stamp();
@@ -327,7 +351,12 @@ class Manager {
 
 		for (s in sources) {
 			var c = s.channel;
-			if (c == null) continue;
+
+			if (c == null) {
+				if (s.tailEffects != null && (suspended || now >= s.tailUntil))
+					releaseSource(s);
+				continue;
+			}
 
 			// did the user changed the position?
 			if (c.positionChanged) {
@@ -348,13 +377,21 @@ class Manager {
 					c.position        = c.duration;
 					c.positionChanged = false;
 					c.onEnd();
+
+					// the callback can stop or dispose this channel
+					if (s.channel != c || c.manager == null) break;
 					s.start = 0;
 				}
 			}
 
+			if (s.channel != c || c.manager == null) continue;
+
 			// did the source consumed all buffers?
 			if (s.buffers.length == 0) {
-				if (!lastBuffer.isEnd) {
+				if (lastBuffer == null) {
+					// the first buffer may still be loading
+					releaseSource(s);
+				} else if (!lastBuffer.isEnd) {
 					c.position = (lastBuffer.start + lastBuffer.samples) / lastBuffer.sampleRate;
 					releaseSource(s);
 				} else if (c.queue.length > 0) {
@@ -366,7 +403,7 @@ class Manager {
 					c.position = 0;
 					releaseSource(s);
 				} else {
-					releaseChannel(c);
+					releaseChannel(c, true);
 				}
 				continue;
 			}
@@ -395,6 +432,13 @@ class Manager {
 				} else if (c.queue.length > 0) {
 					// queue next sound buffer
 					var snd = c.queue[0];
+					#if (hl && bael && !usesys)
+					// a playing source cannot change sample rates
+					var nextData = snd.getData();
+
+					if (nextData.duration > STREAM_DURATION && nextData.samplingRate != b.sampleRate)
+						continue;
+					#end
 					if( queueBuffer(s, snd, 0) )
 						c.queue.shift();
 				} else if (c.loop) {
@@ -469,11 +513,21 @@ class Manager {
 				continue;
 			}
 
-			// look for a free source
-			var s = null;
+			// reuse a free voice first, then the one with the shortest remaining tail
+			var s:Source = null;
+			var tail:Source = null;
 			for (s2 in sources) if( s2.channel == null ) {
-				s = s2;
-				break;
+				if (s2.tailEffects == null) {
+					s = s2;
+					break;
+				}
+
+				if (tail == null || s2.tailUntil < tail.tailUntil) tail = s2;
+			}
+
+			if (s == null && tail != null) {
+				releaseSource(tail);
+				s = tail;
 			}
 
 			if (s == null) throw "could not get a source";
@@ -492,6 +546,12 @@ class Manager {
 		// update source parameters
 		// --------------------------------------------------------------------
 
+		// set the listener before starting spatial voices
+		listener.direction.normalize();
+		listener.up.normalize();
+		if( hasMasterVolume ) driver.setMasterVolume(masterVolume);
+		driver.setListenerParams(listener.position, listener.direction, listener.up, listener.velocity);
+
 		var usedEffects : Effect = null;
 		var volume = hasMasterVolume ? 1. : masterVolume;
 		for (s in sources) {
@@ -503,14 +563,6 @@ class Manager {
 				if (v < 0) v = 0;
 				s.volume = v;
 				driver.setSourceVolume(s.handle, v);
-				#if hlopenal
-				if( v > 1 ) Sys.println("Could not set volume " + v + " on " + c.sound);
-				#end
-			}
-
-			if (!s.playing) {
-				driver.playSource(s.handle);
-				s.playing = true;
 			}
 
 			// unbind removed effects
@@ -544,6 +596,12 @@ class Manager {
 			var c = s.channel;
 			if (c == null) continue;
 			for (e in c.bindedEffects) e.driver.apply(e, s.handle);
+
+			// set pitch and routing before the mixer starts
+			if (!s.playing) {
+				driver.playSource(s.handle);
+				s.playing = true;
+			}
 		}
 
 		for (e in effectGC) if (now - e.lastStamp > e.retainTime) {
@@ -559,14 +617,8 @@ class Manager {
 		updateVirtualChannels(now);
 
 		// --------------------------------------------------------------------
-		// update global driver parameters
+		// submit updates after all source parameters are ready
 		// --------------------------------------------------------------------
-
-		listener.direction.normalize();
-		listener.up.normalize();
-
-		if( hasMasterVolume ) driver.setMasterVolume(masterVolume);
-		driver.setListenerParams(listener.position, listener.direction, listener.up, listener.velocity);
 
 		driver.update();
 
@@ -669,15 +721,62 @@ class Manager {
 	}
 
 	function unbindEffect(c : Channel, s : Source, e : Effect) {
-		e.driver.unbind(e, s.handle);
+		releaseEffect(s, e);
 		c.bindedEffects.remove(e);
+	}
+
+	function releaseEffect(s:Source, e:Effect) {
+		e.driver.unbind(e, s.handle);
 		if (--e.refs == 0) {
 			e.lastStamp = now;
 			effectGC.push(e);
 		}
 	}
 
+	/** Detach the logical channel at end-of-input while leaving its effect
+		tail alive. Stop/voice stealing always tears the source down immediately. */
+	function retainTail(c:Channel, s:Source):Bool {
+		#if (bael && (hl || js) && !usesys)
+		if (!s.playing || s.buffers.length != 0 || !Math.isFinite(MAX_EFFECT_TAIL_DURATION) || MAX_EFFECT_TAIL_DURATION <= 0.) return false;
+
+		var duration = 0.;
+
+		for (e in c.bindedEffects) {
+			final tail = e.driver.tailDuration(e);
+
+			if (Math.isFinite(tail) && tail > 0.) duration += tail;
+		}
+
+		duration = Math.min(duration, MAX_EFFECT_TAIL_DURATION);
+
+		if (duration <= 0.) return false;
+
+		s.tailEffects = c.bindedEffects;
+		s.tailUntil = now + duration;
+		s.tailGroup = c.soundGroup;
+		s.channel = null;
+		c.source = null;
+		c.bindedEffects = [];
+
+		return true;
+		#else
+		return false;
+		#end
+	}
+
+	function stopSourcePlayback(s:Source) {
+		if (!s.playing) return;
+
+		s.playing = false;
+		driver.stopSource(s.handle);
+		s.volume = -1.;
+	}
+
 	function releaseSource(s : Source) {
+		// switch HRTF routing only while stopped
+		#if (bael && (hl || js) && !usesys)
+		stopSourcePlayback(s);
+		#end
 		if (s.channel != null) {
 			for (e in s.channel.bindedEffects.copy()) unbindEffect(s.channel, s, e);
 			s.channel.bindedEffects = [];
@@ -685,12 +784,14 @@ class Manager {
 			s.channel = null;
 		}
 
-		if (s.playing) {
-			s.playing = false;
-			driver.stopSource(s.handle);
-			s.volume = -1.0;
+		if (s.tailEffects != null) {
+			for (e in s.tailEffects) releaseEffect(s, e);
+			s.tailEffects = null;
+			s.tailGroup = null;
+			s.tailUntil = 0.;
 		}
 
+		stopSourcePlayback(s);
 		while(s.buffers.length > 0) unqueueBuffer(s);
 	}
 
@@ -701,15 +802,11 @@ class Manager {
 	function checkTargetFormat(dat : hxd.snd.Data, forceMono = false) {
 
 		targetRate = dat.samplingRate;
-		#if (!usesys && !hlopenal && (!js || useal))
-		// perform resampling to nativechannel frequency
-		targetRate = hxd.snd.openal.Emulator.NATIVE_FREQ;
-		#end
 		targetChannels = forceMono || dat.channels == 1 ? 1 : 2;
 		targetFormat   = switch (dat.sampleFormat) {
 			case UI8 : UI8;
 			case I16 : I16;
-			#if js
+			#if (js || (hl && bael && !usesys))
 			case F32 : F32;
 			#else
 			case F32 : I16;
@@ -816,7 +913,7 @@ class Manager {
 		return b.priority - a.priority;
 	}
 
-	function releaseChannel(c : Channel) {
+	function releaseChannel(c : Channel, drainTail:Bool = false) {
 
 		// was already released
 		if( c.manager == null )
@@ -832,7 +929,8 @@ class Manager {
 		}
 
 		for (e in c.effects) c.removeEffect(e);
-		if (c.source != null) releaseSource(c.source);
+
+		if (c.source != null && !(drainTail && retainTail(c, c.source))) releaseSource(c.source);
 		c.next = null;
 		c.manager = null;
 		c.effects = null;

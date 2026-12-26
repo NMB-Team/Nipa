@@ -10,7 +10,7 @@ The engine gives you a different place to start depending on what you're buildin
 - **3D:** Use `h3d` for meshes, materials, lights, and shadows. Start with the PBR renderer, or write your own passes. Nipa can cull and draw batches on the GPU on backends with the required features.
 - **Shaders:** Write shaders in HXSL alongside your Haxe code. Set parameters from the game and use shaders for materials, post-processing, or compute work.
 
-Browser builds use JavaScript and WebGL. Native builds pair [MintaVM](https://github.com/NMB-Team/MintaVM) with [Bael](https://github.com/NMB-Team/Bael) for windowing and graphics. The browser build does not need either one.
+Browser builds use JavaScript and WebGL. Native builds pair [MintaVM](https://github.com/NMB-Team/MintaVM) with [Bael](https://github.com/NMB-Team/Bael) for windowing and graphics. Both targets use Bael's audio API; the browser uses WebAudio and needs only Bael's Haxe sources, not MintaVM or native binaries.
 
 ## Run your first sample
 
@@ -19,6 +19,7 @@ Install [Haxe](https://haxe.org/download/) and make sure `haxe` and `haxelib` ar
 ```sh
 haxelib dev nipa .
 haxelib git format https://github.com/HaxeFoundation/format --skip-dependencies
+haxelib git bael https://github.com/NMB-Team/Bael --skip-dependencies
 haxelib git hscript https://github.com/HaxeFoundation/hscript --skip-dependencies
 cd samples
 haxe gen.hxml
@@ -30,7 +31,7 @@ Open `index.html` in a WebGL-capable browser. If your browser blocks local files
 
 ## Run on a native backend
 
-Set up MintaVM so that `minta` is on your path. Register Bael with `haxelib dev bael /path/to/Bael` and make its native modules available to MintaVM. Use Bael bindings and native binaries from the same revision.
+Set up MintaVM so that `minta` is on your path. Register Bael with `haxelib dev bael /path/to/Bael` and make its native modules available to MintaVM. Use Bael bindings and native binaries from the same revision. Include `audio.bael` if your application uses native sound.
 
 Inside a generated sample directory, compile the HXML for the backend you want and run the resulting `.hl` file:
 

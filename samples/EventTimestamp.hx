@@ -1,13 +1,13 @@
 class EventTimestamp extends hxd.App {
 
 	override function init() {
-		#if bael
+		#if (hl && bael)
 		hxd.Window.getInstance().addEventTarget(onEvent);
 		hxd.Pad.wait(pad -> pad.onPadEvent = onPadEvent);
 		#end
 	}
 
-	#if bael
+	#if (hl && bael)
 	private function onEvent(event : hxd.Event) {
 		if( event.timestamp == 0 )
 			return;

@@ -4,6 +4,9 @@ enum SoundFormat {
 	Wav;
 	Mp3;
 	OggVorbis;
+	Flac;
+	Opus;
+	Aiff;
 }
 
 class Sound extends Resource {
@@ -18,6 +21,12 @@ class Sound extends Resource {
 		return switch( fmt ) {
 		case Wav, Mp3:
 			return true;
+		case Flac, Opus, Aiff:
+			#if (hl && bael && !usesys)
+			return true;
+			#else
+			return false;
+			#end
 		case OggVorbis:
 			#if (hl || stb_ogg_sound)
 			return true;
@@ -31,6 +40,9 @@ class Sound extends Resource {
 		if( data != null )
 			return data;
 		var bytes = entry.getBytes();
+		#if (hl && bael && !usesys)
+		data = new hxd.snd.bael.NativeData(bytes);
+		#else
 		switch( bytes.get(0) ) {
 		case 'R'.code: // RIFF (wav)
 			data = new hxd.snd.WavData(bytes);
@@ -44,6 +56,7 @@ class Sound extends Resource {
 			#end
 		default:
 		}
+		#end
 		if( data == null )
 			throw "Unsupported sound format " + entry.path;
 		if ( ENABLE_AUTO_WATCH )

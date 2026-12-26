@@ -18,7 +18,7 @@ class LoadingScene extends h2d.Scene {
 
 	#if usesys
 		haxe.System.emitEvents(@:privateAccess hxd.Window.inst.event);
-	#elseif bael
+	#elseif (hl && bael)
 		bael.Platform.processEvents(@:privateAccess hxd.Window.inst.onEvent);
 	#end
 

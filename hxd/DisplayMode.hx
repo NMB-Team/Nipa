@@ -1,6 +1,6 @@
 package hxd;
 
-#if bael
+#if (hl && bael)
 typedef DisplayMode = bael.window.WindowMode;
 #else
 enum DisplayMode {

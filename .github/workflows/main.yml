@@ -36,6 +36,12 @@ jobs:
       - name: Compile optional Bael integrations
         run: |
           haxe display.hxml -D hl-ver=1.15.0 -D gfx_d3d12ma -D fsr_allowed -D dlss_allowed
+      - name: Compile audio integration tests
+        run: |
+          haxe tests/audio/browser.hxml
+          haxe tests/audio/native.hxml
+          haxe tests/audio/effects-browser.hxml
+          haxe tests/audio/effects-native.hxml
       - name: Build samples
         run: |
           cd samples

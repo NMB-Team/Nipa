@@ -10,6 +10,18 @@ class Spatialization extends hxd.snd.Effect {
 	public var fadeDistance : Null<Float>;
 	public var rollOffFactor : Float;
 
+	/** Request binaural headphone rendering where the audio backend supports it. */
+	public var hrtf = false;
+
+	public static function isHrtfAvailable():Bool {
+		#if (bael && (hl || js) && !usesys)
+		final driver = @:privateAccess Manager.get().driver;
+		return (driver is hxd.snd.bael.Driver) && (cast driver : hxd.snd.bael.Driver).hasHrtf();
+		#else
+		return false;
+		#end
+	}
+
 	public function new() {
 		super("spatialization");
 		position  = new h3d.Vector();

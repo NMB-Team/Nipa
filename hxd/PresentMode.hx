@@ -1,6 +1,6 @@
 package hxd;
 
-#if bael
+#if (hl && bael)
 typedef PresentMode = bael.PresentMode;
 #else
 // litteraly from Bael

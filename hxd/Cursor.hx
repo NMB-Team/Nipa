@@ -1,6 +1,6 @@
 package hxd;
 
-#if (bael && !macro)
+#if ((hl && bael) && !macro)
 import bael.Surface as LSurface;
 import bael.cursor.Cursor as LCursor;
 #end
@@ -31,20 +31,20 @@ class CustomCursor {
 	var offsetY : Int;
 	#if macro
 	var alloc : Array<Dynamic>;
-	#elseif bael
+	#elseif (hl && bael)
 	var alloc : Array<LCursor>;
 	#elseif js
 	var alloc : Array<String>;
 	#else
 	var alloc : Dynamic;
 	#end
-	#if (bael && !macro)
+	#if ((hl && bael) && !macro)
 	var allocSurfaces : Array<LSurface>;
 	var allocPixels : Array<hxd.Pixels>;
 	#end
 
 	// Nipa-side cursor animation for target that do not support native animated cursors.
-	#if (bael || js)
+	#if ((hl && bael) || js)
 	var frameDelay : Float;
 	var frameTime : Float;
 	var frameIndex : Int;
@@ -55,14 +55,14 @@ class CustomCursor {
 		this.speed = speed;
 		this.offsetX = offsetX;
 		this.offsetY = offsetY;
-		#if (bael || js)
+		#if ((hl && bael) || js)
 		frameDelay = 1 / speed;
 		frameTime = 0;
 		frameIndex = 0;
 		#end
 	}
 
-	#if (bael || js)
+	#if ((hl && bael) || js)
 	public function reset() : Void {
 		frameTime = 0;
 		frameIndex = 0;
@@ -92,7 +92,7 @@ class CustomCursor {
 			f.dispose();
 		frames = [];
 		if( alloc != null ) {
-			#if (bael && !macro)
+			#if ((hl && bael) && !macro)
 			for (cur in alloc) {
 				cur.free();
 			}

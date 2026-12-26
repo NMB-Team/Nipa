@@ -49,9 +49,9 @@ class Mp3Data extends Data {
 
 		#if js
 
-		var ctx = hxd.snd.webaudio.Context.get();
+		var ctx = bael.audio.WebContext.get();
 		if( ctx == null ) return;
-		ctx.decodeAudioData(bytes.getData(), processBuffer);
+		bael.audio.WebContext.decode(bytes, processBuffer);
 
 		var decodedRate = Std.int(ctx.sampleRate);
 		samples = Math.ceil(samples * decodedRate / samplingRate);

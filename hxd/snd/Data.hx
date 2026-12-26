@@ -36,7 +36,7 @@ class Data {
 				count = samples - sampleStart;
 				decodeBuffer(out, outPos, sampleStart, count);
 			}
-			out.fill(outPos + count*bpp, (sampleCount - count) * bpp, 0);
+			out.fill(outPos + count*bpp, (sampleCount - count) * bpp, sampleFormat == UI8 ? 128 : 0);
 			return;
 		}
 		decodeBuffer(out, outPos, sampleStart, sampleCount);
@@ -95,7 +95,7 @@ class Data {
 		var extraChannels  = channels - commonChannels;
 		var sval = 0., ival = 0;
 		for( i in 0...newSamples ) {
-			var targetSample = (i / (newSamples - 1)) * (samples - 1);
+			var targetSample = newSamples > 1 ? (i / (newSamples - 1)) * (samples - 1) : 0.;
 			var isample = Std.int(targetSample);
 			var offset = targetSample - isample;
 			var srcPos = inPos + isample * bpp;
@@ -109,8 +109,8 @@ class Data {
 
 				switch( sampleFormat ) {
 				case UI8:
-					sval1 = input.get(srcPos) / 0xFF;
-					if( resample ) sval2 = input.get(srcPos + bpp) / 0xFF;
+					sval1 = (input.get(srcPos) - 128) / 128.;
+					if( resample ) sval2 = (input.get(srcPos + bpp) - 128) / 128.;
 					srcPos++;
 				case I16:
 					sval1 = sext16(input.getUInt16(srcPos)) / 0x8000;
