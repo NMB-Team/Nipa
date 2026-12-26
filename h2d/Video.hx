@@ -1,479 +1,592 @@
 package h2d;
 
-#if (hl && hlvideo)
-
-enum FrameState {
-	Free;
-	Loading;
-	Ready;
-	Ended;
-}
-
-typedef Frame = {
-	var pixels : hxd.Pixels;
-	var state : FrameState;
-	var time : Float;
-}
-
-class FrameCache {
-	var frames : Array<Frame> = [];
-	var readCursor = 0;
-	var writeCursor = 0;
-	var width : Int;
-	var height : Int;
-
-	public function new(size : Int, w : Int, h : Int) {
-		width = w;
-		height = h;
-		frames = [];
-		for(i in 0 ... size) {
-			frames[i] = {
-				pixels: new hxd.Pixels(w, h, haxe.io.Bytes.alloc(w * h * 4), h3d.mat.Texture.nativeFormat),
-				state: Free,
-				time: 0
-			}
-		}
-	}
-
-	public function currentFrame() : Frame {
-		if( frames == null )
-			return null;
-		return frames[readCursor];
-	}
-
-	public function nextFrame() : Bool {
-		var nextCursor = (readCursor + 1) % frames.length;
-		frames[readCursor].state = Free;
-		readCursor = nextCursor;
-		return true;
-	}
-
-	function frameBufferSize() {
-		if(writeCursor < readCursor)
-			return frames.length - readCursor + writeCursor;
-		else
-			return writeCursor - readCursor;
-	}
-
-	public function isFull() {
-		if(writeCursor < readCursor)
-			return frames.length - readCursor + writeCursor >= frames.length - 1;
-		else
-			return writeCursor - readCursor >= frames.length - 1;
-	}
-
-	public function isEmpty() {
-		return readCursor == writeCursor;
-	}
-
-	public function prepareFrame(webm : hl.video.Webm, codec : hl.video.Aom.Codec, loop : Bool) : Frame {
-		if(frames[writeCursor].state != Free)
-			return null;
-
-		var savedCursor = writeCursor;
-		var f = frames[writeCursor];
-
-		var time = webm.readFrame(codec, f.pixels.bytes);
-		if(time == null) {
-			if(loop) {
-				webm.rewind();
-				time = webm.readFrame(codec, f.pixels.bytes);
-			}
-			else {
-				f.time = 0;
-				f.state = Ended;
-				return f;
-			}
-		}
-		f.time = time;
-		f.state = Ready;
-		writeCursor++;
-		if(writeCursor >= frames.length)
-			writeCursor %= frames.length;
-		return f;
-	}
-
-	public function dispose() {
-		for(f in frames)
-			f.pixels.dispose();
-	}
-}
-
+#if bael
+import bael.video.VideoPlayerOptions;
+#else
+private typedef VideoPlayerOptions = Dynamic;
 #end
 
-/**
-	A video file playback Drawable. Due to platform specifics, each target have their own limitations.
+#if (bael && (js || (hl && !usesys)))
+import bael.video.VideoPlayer;
+#end
 
-	* <span class="label">MintaVM</span>: Playback ability depends on `https://github.com/HeapsIO/hlvideo` library. It support only video with the AV1 codec packed into a WEBM container.
+#if (hl && bael && !usesys)
+import bael.video.VideoFrame;
+import bael.video.VideoPixelFormat;
+import bael.video.VideoColorRange;
+import bael.video.VideoColorSpace;
+#end
 
-	* <span class="label">JavaScript</span>: HTML Video element will be used. Playback is restricted by content-security policy and browser decoder capabilities.
-**/
+/** video playback with Bael's native decoder or the browser's video element **/
 class Video extends Drawable {
 
-	#if (hl && hlvideo)
-	var webm : hl.video.Webm;
-	var codec : hl.video.Aom.Codec;
-	var multithread : Bool;
-	var cache : FrameCache;
-	var frameCacheSize : Int = 20;
-	var stopThread = false;
-	var hasThread = false;
-	#elseif js
-	var v : js.html.VideoElement;
-	var videoPlaying : Bool;
-	var videoTimeupdate : Bool;
-	var onReady : Void->Void;
+	#if (bael && (js || (hl && !usesys)))
+	var player : VideoPlayer;
+	var options : VideoPlayerOptions;
+	var appliedVolume = -1.0;
 	#end
+
+	#if (hl && bael && !usesys)
+	var frames : VideoFrames;
+	var closeReader : Void -> Void;
+	#elseif js
 	var texture : h3d.mat.Texture;
-	var tile : h2d.Tile;
-	var playTime : Float;
-	var videoTime : Float;
-	var frameReady : Bool;
-	var loopVideo : Bool;
+	var frameVersion = -1;
+	#if dx12
+	var videoContext : js.html.CanvasRenderingContext2D;
+	#end
+	#end
 
-	/**
-		Video width. Value is undefined until video is ready to play.
-	**/
-	public var videoWidth(default, null) : Int;
-	/**
-		Video height. Value is undefined until video is ready to play.
-	**/
-	public var videoHeight(default, null) : Int;
-	/**
-		Tells if video currently playing.
-	**/
-	public var playing : Bool;
-	/**
-		Tells current timestamp of the video.
-	**/
-	public var time(get, null) : Float;
-	/**
-		When enabled, video will loop indefinitely.
-	**/
-	public var loop(get, set) : Bool;
+	var tile : Tile;
 
-	/**
-		Create a new Video instance.
-		@param parent An optional parent `h2d.Object` instance to which Video adds itself if set.
-		@param cacheSize <span class="label">MintaVM</span>: async precomputing up to `cache` frame. If 0, synchronized computing
-	**/
-	public function new(?parent) {
+	public var videoWidth(default, null) = 0;
+	public var videoHeight(default, null) = 0;
+	public var playing(get, set) : Bool;
+	public var time(get, never) : Float;
+	public var duration(get, never) : Float;
+	public var loop(default, set) = false;
+	public var volume(default, set) = 1.0;
+
+	public function new(?parent, ?options : VideoPlayerOptions) {
 		super(parent);
 		smooth = true;
-	}
 
-	/**
-		Sent when there is an error with the decoding or playback of the video.
-	**/
-	public dynamic function onError( msg : String ) {
-	}
-
-	/**
-		Sent when video playback is finished.
-	**/
-	public dynamic function onEnd() {
-	}
-
-	@:dox(hide) @:noCompletion
-	public function get_time() {
-		#if js
-		return playing ? v.currentTime : 0;
-		#else
-		return playing ? haxe.Timer.stamp() - playTime : 0;
+		#if (bael && (js || (hl && !usesys)))
+		this.options = options == null ? {} : Reflect.copy(options);
+		loop = this.options.loop == true;
+		volume = this.options.volume == null ? 1.0 : this.options.volume;
 		#end
 	}
 
-	@:dox(hide) @:noCompletion
-	public inline function get_loop() {
-		return loopVideo;
-	}
+	public dynamic function onError(msg : String) {}
+	public dynamic function onEnd() {}
 
-	@:dox(hide) @:noCompletion
-	public function set_loop(value : Bool) : Bool {
-		#if js
-		loopVideo = value;
-		if(v != null)
-			v.loop = loopVideo;
-		return loopVideo;
+	function get_playing() {
+		#if (bael && (js || (hl && !usesys)))
+		return player != null && player.isPlaying;
 		#else
-		return loopVideo = value;
+		return false;
 		#end
 	}
 
-	/**
-		Disposes of the currently playing Video and frees GPU memory.
-	**/
+	function set_playing(value : Bool) {
+		if (value)
+			play();
+		else
+			pause();
+
+		return get_playing();
+	}
+
+	function get_time() {
+		#if (bael && (js || (hl && !usesys)))
+		return player == null ? 0.0 : player.time;
+		#else
+		return 0.0;
+		#end
+	}
+
+	function get_duration() {
+		#if (bael && (js || (hl && !usesys)))
+		return player == null ? 0.0 : player.duration;
+		#else
+		return 0.0;
+		#end
+	}
+
+	function set_loop(value : Bool) {
+		#if (bael && (js || (hl && !usesys)))
+		if (player != null)
+			player.setLoop(value);
+		#end
+
+		return loop = value;
+	}
+
+	function set_volume(value : Float) {
+		value = Math.max(0, Math.min(1, value));
+
+		volume = value;
+
+		#if (bael && (js || (hl && !usesys)))
+		updateVolume();
+		#end
+
+		return value;
+	}
+
+	public function play() {
+		#if (bael && (js || (hl && !usesys)))
+		if (player != null)
+			player.play();
+		#end
+	}
+
+	public function pause() {
+		#if (bael && (js || (hl && !usesys)))
+		if (player != null)
+			player.pause();
+		#end
+	}
+
+	public function stop() {
+		#if (bael && (js || (hl && !usesys)))
+		if (player != null)
+			player.stop();
+		#end
+	}
+
+	public function seek(seconds : Float) {
+		#if (bael && (js || (hl && !usesys)))
+		if (player != null)
+			player.seek(seconds);
+		#end
+	}
+
+	/** closes the current video and releases its textures; this object can be reused **/
 	public function dispose() {
-		#if (hl && hlvideo)
-		if( hasThread ) {
-			stopThread = true;
-			while(stopThread)
-				Sys.sleep(0.01);
-			hasThread = false;
-		}
-		if( webm != null ) {
-			webm.close();
-			webm = null;
-		}
-		if( codec != null ) {
-			codec.close();
-			codec = null;
-		}
-		if( cache != null )
-			cache.dispose();
-		cache = null;
-		#elseif js
-		if ( v != null ) {
-			v.removeEventListener("ended", endHandler, true);
-			v.removeEventListener("error", errorHandler, true);
-			if (!v.paused) v.pause();
-			v = null;
-		}
+		#if (bael && (js || (hl && !usesys)))
+		final previous = player;
+		player = null;
+		appliedVolume = -1.0;
+
+		if (previous != null)
+			previous.dispose();
 		#end
-		if( texture != null ) {
+
+		#if (hl && bael && !usesys)
+		if (closeReader != null) {
+			final close = closeReader;
+			closeReader = null;
+			close();
+		}
+
+		if (frames != null) {
+			frames.dispose();
+			frames = null;
+		}
+		#elseif js
+		if (texture != null) {
 			texture.dispose();
 			texture = null;
 		}
+
+		frameVersion = -1;
+		#if dx12
+		videoContext = null;
+		#end
+		#end
+
 		tile = null;
 		videoWidth = 0;
 		videoHeight = 0;
-		time = 0;
-		playing = false;
-		frameReady = false;
+		invalidateCullingBounds();
 	}
 
-	/**
-		Loads and starts the video playback by specified `path` and calls `onReady` when playback becomes possible.
+	#if (bael && (js || (hl && !usesys)))
+	function createPlayer(onReady : Void -> Void, threaded : Bool) {
+		final config : VideoPlayerOptions = Reflect.copy(options);
+		config.loop = loop;
+		appliedVolume = volume * hxd.snd.Manager.getMasterVolume();
+		config.volume = appliedVolume;
+		config.threadedDecode = threaded && config.threadedDecode != false;
 
-		* <span class="label">MintaVM</span>: Playback being immediately after `loadFile`, unless video was not being able to initialize.
-		* <span class="label">JavaScript</span>: There won't be any video output until video is properly buffered enough data by the browser, in which case `onReady` is called.
+		final instance = new VideoPlayer(config);
+		player = instance;
 
-		@param path The video path. Have to be valid file-system path for HL or valid URL (full or relative) for JS.
-		@param onReady An optional callback signalling that video is initialized and began the video playback.
-	**/
-	public function loadFile( path : String, ?onReady : Void -> Void ) {
+		instance.onError = function(message) {
+			if (player != instance)
+				return;
+
+			dispose();
+			onError(message);
+		};
+
+		instance.onFinish = function() {
+			if (player == instance)
+				onEnd();
+		};
+
+		instance.onReady = function() {
+			if (player != instance)
+				return;
+
+			videoWidth = instance.width;
+			videoHeight = instance.height;
+
+			if (onReady != null)
+				onReady();
+		};
+
+		#if hl
+		instance.onFrame = function(frame) {
+			if (player != instance)
+				return;
+
+			if (frames == null)
+				frames = new VideoFrames(this);
+
+			final next = frames.upload(frame);
+
+			if (next != tile) {
+				tile = next;
+				invalidateCullingBounds();
+			}
+
+			videoWidth = frame.width;
+			videoHeight = frame.height;
+		};
+		#end
+
+		return instance;
+	}
+
+	function updateVolume() {
+		final next = volume * hxd.snd.Manager.getMasterVolume();
+
+		if (player != null && appliedVolume != next) {
+			appliedVolume = next;
+			player.setVolume(next);
+		}
+	}
+	#end
+
+	/** opens a native file path or a browser URL **/
+	public function loadFile(path : String, ?onReady : Void -> Void) {
 		dispose();
 
-		#if (hl && hlvideo)
-		webm = hl.video.Webm.fromFile(path);
-		#elseif js
-		v = js.Browser.document.createVideoElement();
-		v.autoplay = true;
-		v.muted = true;
-		v.loop = loopVideo;
-
-		videoPlaying = false;
-		videoTimeupdate = false;
-		this.onReady = onReady;
-
-		v.addEventListener("playing", checkReady, true);
-		v.addEventListener("timeupdate", checkReady, true);
-		v.addEventListener("ended", endHandler, true);
-		v.addEventListener("error", errorHandler, true);
-		v.src = path;
-		v.play();
-		#else
-		onError("Video not supported on this platform");
-		return;
-		#end
-		start();
-		if( onReady != null ) onReady();
-	}
-
-	/**
-		Loads and starts the video playback by specified `res` and calls `onReady` when playback becomes possible.
-
-		* <span class="label">MintaVM</span>: Playback being immediately after `loadResource`, unless video was not being able to initialize.
-		* <span class="label">JavaScript</span>: Not implemented
-
-		@param res The nipa resource of a valid video file
-		@param onReady An optional callback signalling that video is initialized and began the video playback.
-	**/
-	public function loadResource( res : hxd.res.Resource, ?onReady : Void -> Void ) {
-		#if (hl && hlvideo)
-		var e = res.entry;
-		webm = hl.video.Webm.fromReader(function(offset : Int, len : Int) {
-			var buf = haxe.io.Bytes.alloc(len);
-			var n = e.readBytes(buf, 0, offset, len);
-			return buf;
-		}, res.entry.size);
-		webm.availableSize = res.entry.size;
-		start();
-		if( onReady != null ) onReady();
-		#else
-		onError("Video from resource not supported on this platform");
-		#end
-	}
-
-	function start() {
-		#if (hl && hlvideo)
+		#if (bael && (js || (hl && !usesys)))
+		final instance = createPlayer(onReady, true);
 		try {
-			webm.init();
-		} catch(e:Any) {
-			onError("Failed to init video : " + e);
-			return;
+			instance.open(path);
+		} catch (error : Dynamic) {
+			if (player == instance) {
+				dispose();
+				onError(Std.string(error));
+			} else {
+				throw error;
+			}
 		}
-		codec = webm.createCodec();
-		if(codec == null) {
-			onError("Can't create codec " + webm.videoCodec);
-			return;
-		}
-		var w = 0, h = 0;
-		videoWidth = webm.width;
-		videoHeight = webm.height;
-		videoTime = 0.;
-		texture = new h3d.mat.Texture(videoWidth, videoHeight);
-		tile = h2d.Tile.fromTexture(texture);
-		var multithread = frameCacheSize > 1;
-		cache = new FrameCache(multithread ? frameCacheSize : 1, webm.width, webm.height);
-		if(multithread) {
-			threadInit();
-			while(!cache.isFull()) Sys.sleep(0.01);
-		}
-		else
-			loadNextFrame();
-		playing = true;
-		playTime = haxe.Timer.stamp();
+		#else
+		onError("Video playback is not supported on this platform");
 		#end
 	}
 
-	#if js
+	/** opens a resource, including a video stored in a native PAK archive **/
+	public function loadResource(res : hxd.res.Resource, ?onReady : Void -> Void) {
+		dispose();
 
-	function errorHandler(e : js.html.Event) {
-		onError(v.error.code + ": " + v.error.message);
-	}
+		#if (hl && bael && !usesys)
+		final entry = res.entry;
+		final local = Std.downcast(entry, hxd.fs.LocalFileSystem.LocalEntry);
 
-	function endHandler(e : js.html.Event) {
-		onEnd();
-	}
-
-	function checkReady(e : js.html.Event) {
-		if (e.type == "playing") {
-			videoPlaying = true;
-			v.removeEventListener("playing", checkReady, true);
-		} else {
-			videoTimeupdate = true;
-			v.removeEventListener("timeupdate", checkReady, true);
+		if (local != null) {
+			loadFile(@:privateAccess local.fs.getAbsolutePath(local), onReady);
+			return;
 		}
 
-		if (videoPlaying && videoTimeupdate) {
-			frameReady = true;
-			videoWidth = v.videoWidth;
-			videoHeight = v.videoHeight;
-			texture = new h3d.mat.Texture(videoWidth, videoHeight);
-			tile = h2d.Tile.fromTexture(texture);
-			playing = true;
-			playTime = haxe.Timer.stamp();
-			videoTime = 0.0;
-			if ( onReady != null )
-			{
-				onReady();
-				onReady = null;
+		var instance : VideoPlayer = null;
+
+		try {
+			final reader = hxd.fmt.pak.FileSystem.openEntryReader(entry);
+			if (reader != null)
+				closeReader = reader.close;
+
+			instance = createPlayer(onReady, reader != null);
+
+			if (reader == null) {
+				// not all resource filesystems support concurrent reads
+				instance.openReader((bytes, pos, len) -> entry.readBytes(bytes, 0, pos, len), entry.size);
+			} else {
+				instance.openReader(reader.read, entry.size);
 			}
-			loadNextFrame();
+		} catch (error : Dynamic) {
+			if (instance == null || player == instance) {
+				dispose();
+				onError(Std.string(error));
+			} else {
+				throw error;
+			}
 		}
-	}
-	#end
+		#elseif (js && bael)
+		final instance = createPlayer(onReady, true);
+		final mime = switch res.entry.extension {
+			case "mp4", "m4v": "video/mp4";
+			case "webm": "video/webm";
+			case "ogv", "ogg": "video/ogg";
+			case "mov": "video/quicktime";
+			default: null;
+		};
 
-	override function draw(ctx:RenderContext) {
-		if( tile != null )
+		try {
+			instance.openBytes(res.entry.getBytes(), mime);
+		} catch (error : Dynamic) {
+			if (player == instance) {
+				dispose();
+				onError(Std.string(error));
+			} else {
+				throw error;
+			}
+		}
+		#else
+		onError("Video playback is not supported on this platform");
+		#end
+	}
+
+	override function draw(ctx : RenderContext) {
+		if (tile != null)
 			ctx.drawTile(this, tile);
 	}
-
-	function loadNextFrame() {
-		#if (hl && hlvideo)
-		cache.prepareFrame(webm, codec, loopVideo);
-		#end
-	}
-
-	#if (js && dx12)
-	var videoContext : js.html.CanvasRenderingContext2D;
-
-	// the DX12 driver has no access to the video element : copy the frame through a 2D canvas
-	function uploadVideoElement() {
-		var w = videoWidth, h = videoHeight;
-		if( videoContext == null || videoContext.canvas.width != w || videoContext.canvas.height != h ) {
-			var c = js.Browser.document.createCanvasElement();
-			c.width = w;
-			c.height = h;
-			videoContext = c.getContext2d({ willReadFrequently : true });
-		}
-		videoContext.drawImage(v, 0, 0);
-		var data = videoContext.getImageData(0, 0, w, h).data;
-		texture.uploadPixels(new hxd.Pixels(w, h, haxe.io.Bytes.ofData(data.buffer), RGBA));
-	}
-	#end
 
 	#if js
 	@:access(h3d.mat.Texture)
 	#end
-	override function sync(ctx:RenderContext) {
-		if( !playing )
+	override function sync(ctx : RenderContext) {
+		super.sync(ctx);
+
+		#if (bael && (js || (hl && !usesys)))
+		final instance = player;
+		if (instance == null)
+			return;
+
+		updateVolume();
+		instance.update(ctx.elapsedTime);
+		if (player != instance || !instance.ready)
 			return;
 
 		#if js
-		if( frameReady && time >= videoTime ) {
-			texture.alloc();
-			texture.checkSize(videoWidth, videoHeight, 0);
-			#if dx12
-			uploadVideoElement();
-			#else
-			final driver = @:privateAccess texture.mem.driver;
-			@:privateAccess cast(driver, h3d.impl.driver.opengl.OpenGLDriver).uploadTextureVideoElement(texture, v, 0, 0);
-			texture.flags.set(WasCleared);
-			driver.checkMipMapGen(texture, 0, 0);
-			#end
+		if (instance.frameVersion == frameVersion || instance.element.readyState < 2)
+			return;
+
+		videoWidth = instance.width;
+		videoHeight = instance.height;
+
+		if (texture == null || texture.width != videoWidth || texture.height != videoHeight) {
+			if (texture != null)
+				texture.dispose();
+
+			texture = new h3d.mat.Texture(videoWidth, videoHeight, [Dynamic]);
+			tile = Tile.fromTexture(texture);
+			invalidateCullingBounds();
 		}
-		#elseif (hl && hlvideo)
-		var frame = cache.currentFrame();
-		if( frame != null && frame.state == Ended )
-			playing = false;
-		if( frame != null && frame.state == Ready) {
-			if(frame.time == 0) {
-				videoTime = 0;
-			}
-			if(haxe.Timer.stamp() - playTime >= frame.time) {
-				texture.uploadPixels(frame.pixels);
-				videoTime = frame.time;
-				cache.nextFrame();
-				if(frameCacheSize <= 1)
-					loadNextFrame();
-			}
+
+		#if dx12
+		if (videoContext == null || videoContext.canvas.width != videoWidth || videoContext.canvas.height != videoHeight) {
+			final canvas = js.Browser.document.createCanvasElement();
+			canvas.width = videoWidth;
+			canvas.height = videoHeight;
+			videoContext = canvas.getContext2d({ willReadFrequently : true });
 		}
+
+		videoContext.drawImage(instance.element, 0, 0);
+		final pixels = videoContext.getImageData(0, 0, videoWidth, videoHeight).data;
+		texture.uploadPixels(new hxd.Pixels(videoWidth, videoHeight, haxe.io.Bytes.ofData(pixels.buffer), RGBA));
+		#else
+		texture.alloc();
+		texture.checkSize(videoWidth, videoHeight, 0);
+
+		final driver = @:privateAccess texture.mem.driver;
+		@:privateAccess cast(driver, h3d.impl.driver.opengl.OpenGLDriver).uploadTextureVideoElement(texture, instance.element, 0, 0);
+		texture.flags.set(WasCleared);
+		driver.checkMipMapGen(texture, 0, 0);
+		#end
+
+		frameVersion = instance.frameVersion;
+		#end
 		#end
 	}
 
-	#if (hl && hlvideo)
-	function threadInit() {
-		if( hasThread ) return;
-		hasThread = true;
-		sys.thread.Thread.create(function() {
-			var first = true;
-			var finished = false;
-			while(!stopThread) {
-				if( cache.isFull() || finished ) {
-					first = false;
-					Sys.sleep(0.01);
-				}
-				else {
-					var f = null;
-					try {
-						f = cache.prepareFrame(webm, codec, loopVideo);
-					} catch(e : Dynamic) {
-						trace(e);
-					}
-					if( !loopVideo && (f == null || f.state == Ended) )
-						finished = true;
-				}
-			}
-			stopThread = false;
-			// trace("Stopping thread");
-		});
-	}
-	#end
+	override function getBoundsRec(relativeTo : Object, out : h2d.col.Bounds, forSize : Bool) {
+		super.getBoundsRec(relativeTo, out, forSize);
 
-    override function getBoundsRec( relativeTo : Object, out : h2d.col.Bounds, forSize : Bool ) {
-        super.getBoundsRec(relativeTo, out, forSize);
-        if( tile != null ) addBounds(relativeTo, out, tile.dx, tile.dy, tile.width, tile.height);
-    }
+		if (tile != null)
+			addBounds(relativeTo, out, tile.dx, tile.dy, tile.width, tile.height);
+	}
 }
+
+#if (hl && bael && !usesys)
+
+private class VideoFrames {
+
+	final owner : Video;
+	final white : h3d.mat.Texture;
+	final packed : Array<haxe.io.Bytes> = [null, null, null];
+
+	var tile : Tile;
+	var planes : Array<h3d.mat.Texture> = [];
+	var shader : VideoPlaneShader;
+	var pixelFormat : VideoPixelFormat;
+	var width = 0;
+	var height = 0;
+
+	public function new(owner : Video) {
+		this.owner = owner;
+		white = Tile.fromColor(0xFFFFFF).getTexture();
+	}
+
+	public function upload(frame : VideoFrame) : Tile {
+		if (tile == null || width != frame.width || height != frame.height || pixelFormat != frame.format)
+			allocate(frame);
+
+		switch frame.format {
+		case RGBA:
+			uploadPlane(0, frame.y, frame.yStride, RGBA);
+		case NV12:
+			uploadPlane(0, frame.y, frame.yStride, R8);
+			uploadPlane(1, frame.uv, frame.uvStride, RG8);
+			shader.setMatrix(frame.colorSpace, frame.colorRange, frame.height);
+		case YUV420P:
+			uploadPlane(0, frame.y, frame.yStride, R8);
+			uploadPlane(1, frame.u, frame.uStride, R8);
+			uploadPlane(2, frame.v, frame.vStride, R8);
+			shader.setMatrix(frame.colorSpace, frame.colorRange, frame.height);
+		default:
+			throw "Unsupported video pixel format: " + frame.format;
+		}
+
+		return tile;
+	}
+
+	function allocate(frame : VideoFrame) {
+		dispose();
+
+		width = frame.width;
+		height = frame.height;
+		pixelFormat = frame.format;
+
+		switch frame.format {
+		case RGBA:
+			final texture = new h3d.mat.Texture(width, height, [Dynamic], RGBA);
+			planes.push(texture);
+			tile = Tile.fromTexture(texture);
+		case YUV420P, NV12:
+			final nv12 = frame.format == NV12;
+			planes.push(new h3d.mat.Texture(width, height, [Dynamic], R8));
+			planes.push(new h3d.mat.Texture(frame.planeWidths[1], frame.planeHeights[1], [Dynamic], nv12 ? RG8 : R8));
+
+			if (!nv12)
+				planes.push(new h3d.mat.Texture(frame.planeWidths[2], frame.planeHeights[2], [Dynamic], R8));
+
+			// a white tile supplies geometry without allocating a full-size RGBA texture
+			tile = Tile.fromTexture(white);
+			tile.scaleToSize(width, height);
+
+			shader = new VideoPlaneShader();
+			shader.useNV12 = nv12;
+			shader.yTexture = planes[0];
+			shader.uTexture = nv12 ? white : planes[1];
+			shader.vTexture = nv12 ? white : planes[2];
+			shader.uvTexture = nv12 ? planes[1] : white;
+			shader.setMatrix(frame.colorSpace, frame.colorRange, height);
+			owner.addShader(shader);
+		default:
+			throw "Unsupported video pixel format: " + frame.format;
+		}
+
+	}
+
+	function uploadPlane(index : Int, source : haxe.io.Bytes, stride : Int, format : hxd.PixelFormat) {
+		final texture = planes[index];
+		final rowSize = hxd.Pixels.calcStride(texture.width, format);
+		var bytes = source;
+
+		if (stride != rowSize) {
+			final size = rowSize * texture.height;
+			bytes = packed[index];
+
+			if (bytes == null || bytes.length < size) {
+				bytes = haxe.io.Bytes.alloc(size);
+				packed[index] = bytes;
+			}
+
+			for (row in 0...texture.height)
+				bytes.blit(row * rowSize, source, row * stride, rowSize);
+		}
+
+		// the driver copies these bytes during upload; the decoded frame is borrowed
+		texture.uploadPixels(new hxd.Pixels(texture.width, texture.height, bytes, format));
+	}
+
+	public function dispose() {
+		if (shader != null) {
+			owner.removeShader(shader);
+			shader = null;
+		}
+
+		for (texture in planes)
+			texture.dispose();
+
+		planes.resize(0);
+		tile = null;
+	}
+}
+
+private class VideoPlaneShader extends hxsl.Shader {
+
+	static var SRC = {
+		@param var yTexture : Sampler2D;
+		@param var uTexture : Sampler2D;
+		@param var vTexture : Sampler2D;
+		@param var uvTexture : Sampler2D;
+		@param var useNV12 : Bool;
+		@param var fullRange : Bool;
+		@param var coefficients : Vec4;
+		var calculatedUV : Vec2;
+		var pixelColor : Vec4;
+
+		function fragment() {
+			var y = yTexture.get(calculatedUV).r;
+			var uv = vec2(0., 0.);
+
+			if (useNV12)
+				uv = uvTexture.get(calculatedUV).rg;
+			else
+				uv = vec2(uTexture.get(calculatedUV).r, vTexture.get(calculatedUV).r);
+
+			uv -= vec2(128. / 255.);
+			if (!fullRange) {
+				y = (y - 16. / 255.) * (255. / 219.);
+				uv *= (255. / 224.);
+			}
+
+			var r = y + coefficients.x * uv.y;
+			var g = y + coefficients.y * uv.x + coefficients.z * uv.y;
+			var b = y + coefficients.w * uv.x;
+			pixelColor *= vec4(r, g, b, 1.);
+		}
+	}
+
+	var currentSpace : Null<VideoColorSpace>;
+	var currentRange : Null<VideoColorRange>;
+
+	public function setMatrix(space : Null<VideoColorSpace>, range : Null<VideoColorRange>, height : Int) {
+		if (space == null || space == VideoColorSpace.Unspecified)
+			space = height <= 576 ? VideoColorSpace.SMPTE170M : VideoColorSpace.BT709;
+
+		if (range == null || range == VideoColorRange.Unspecified)
+			range = VideoColorRange.Limited;
+
+		if (space != currentSpace) {
+			currentSpace = space;
+
+			switch space {
+			case BT470BG, SMPTE170M:
+				coefficients.set(1.4020, -0.344136, -0.714136, 1.7720);
+			case BT2020NCL:
+				coefficients.set(1.4746, -0.164553, -0.571353, 1.8814);
+			case FCC:
+				coefficients.set(1.4, -0.331864, -0.711864, 1.78);
+			case SMPTE240M:
+				coefficients.set(1.576, -0.226622, -0.476622, 1.826);
+			default:
+				coefficients.set(1.5748, -0.187324, -0.468124, 1.8556);
+			}
+		}
+
+		if (range != currentRange) {
+			currentRange = range;
+			fullRange = range == VideoColorRange.Full;
+		}
+	}
+}
+#end

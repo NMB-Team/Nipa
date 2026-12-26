@@ -152,6 +152,11 @@ class Manager {
 		return resampleBytes;
 	}
 
+	/** gets application master volume without opening an audio device **/
+	public static function getMasterVolume() : Float {
+		return instance == null ? 1.0 : instance.masterVolume;
+	}
+
 	public static function get() : Manager {
 		if( instance == null ) {
 			instance = new Manager();

@@ -12,11 +12,7 @@ class Video extends hxd.App {
 			tf.textColor = 0xFF0000;
 		};
 		function start() {
-			#if hl
-			video.loadFile("testVideo.avi");
-			#elseif js
 			video.loadFile("testVideo.mp4");
-			#end
 		}
 		video.onEnd = start;
 		start();

@@ -227,6 +227,49 @@ class FileSystem implements hxd.fs.FileSystem {
 	#end
 	}
 
+	#if (sys || nodejs)
+	/** opens a dedicated reader for streaming an entry on a worker thread **/
+	public static function openEntryReader(entry : FileEntry) : Null<{ read : (haxe.io.Bytes, Int, Int) -> Int, close : Void -> Void }> {
+		final e = Std.downcast(entry, PakEntry);
+		if (e == null || e.isDirectory)
+			return null;
+
+		final path = e.fs.files[e.pakFile].path;
+		if (path == null)
+			return null;
+
+		final input = File.read(path);
+		final base = e.file.dataPosition;
+		final size = e.file.dataSize;
+
+		return {
+			read: function(out, pos, len) {
+				FileSeek.seek(input, base + pos, SeekBegin);
+
+				var remain = hxd.Math.imin(len, size - pos);
+				var total = 0;
+
+				while (remain > 0) {
+					final count = input.readBytes(out, total, remain);
+					if (count <= 0)
+						break;
+
+					total += count;
+					remain -= count;
+				}
+
+				if (total > 0) {
+					e.fs.totalReadBytes += total;
+					e.fs.totalReadCount++;
+				}
+
+				return total;
+			},
+			close: input.close
+		};
+	}
+	#end
+
 	function getFile( pakFile : Int ) {
 		var f = files[pakFile];
 		var id = getThreadID();
