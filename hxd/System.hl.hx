@@ -62,6 +62,11 @@ class System {
 
 	#if !usesys
 	static var sentinel : hl.UI.Sentinel;
+	static var reportingError = false;
+	@:hlNative("?ui", "ui_watchdog_start")
+	static function startWatchdog(timeout:Float):hl.UI.SentinelHandle return null;
+	@:hlNative("?ui", "ui_error_report")
+	static function showErrorReport(title:hl.Bytes, message:hl.Bytes, details:hl.Bytes):Int return 0;
 	#end
 	#if ( target.threaded && (haxe_ver >= 4.2) )
 	static var mainThread : sys.thread.Thread;
@@ -350,45 +355,52 @@ class System {
 		if( isAI() )
 			Sys.exit(1);
 
-		if ( Sys.systemName() != 'Windows' )
+		if( reportingError )
 			return;
+		#if ( target.threaded && (haxe_ver >= 4.2) )
+		if( mainThread != null && sys.thread.Thread.current() != mainThread )
+			return;
+		#end
 
+		reportingError = true;
+		var wasPaused = sentinel == null || sentinel.pause;
+		if( sentinel != null ) sentinel.pause = true;
 		#if (bael && !multidriver)
-		// New UI window does not force SDL leave relative mouse mode, do it manually
 		var window = HWindow.getInstance();
 		var prevMouseMode = window?.mouseMode;
-		if (window != null)
-			window.mouseMode = Absolute;
 		#end
-		var f = new hl.UI.WinLog("Uncaught Exception", 500, 400);
-		f.setTextContent(err+"\n"+stack);
-		var but = new hl.UI.Button(f, "Continue");
-		but.onClick = function() {
-			hl.UI.stopLoop();
+		var result = 0;
+		try {
 			#if (bael && !multidriver)
-			if (prevMouseMode != null)
-				HWindow.getInstance().mouseMode = prevMouseMode;
+			// release captured input while the native diagnostic dialog is open
+			if( window != null ) window.mouseMode = Absolute;
 			#end
-		};
-
-		var but = new hl.UI.Button(f, "Dismiss all");
-		but.onClick = function() {
-			dismissErrors = true;
-			hl.UI.stopLoop();
-			#if (bael && !multidriver)
-			if (prevMouseMode != null)
-				HWindow.getInstance().mouseMode = prevMouseMode;
-			#end
-		};
-
-		var but = new hl.UI.Button(f, "Exit");
-		but.onClick = function() {
-			Sys.exit(1);
-		};
-
-		while( hl.UI.loop(true) != Quit )
-			timeoutTick();
-		f.destroy();
+			result = try @:privateAccess showErrorReport("Uncaught Exception".toUtf8(), err.toUtf8(), stack.toUtf8()) catch( _ : Dynamic ) 0;
+			// older runtimes still only provide the Windows log window
+			if( result == 0 && Sys.systemName() == "Windows" ) {
+				var f = new hl.UI.WinLog("Uncaught Exception", 500, 400);
+				f.setTextContent(err + "\n" + stack);
+				var accept = new hl.UI.Button(f, "Continue");
+				accept.onClick = function() { result = 1; hl.UI.stopLoop(); };
+				var ignore = new hl.UI.Button(f, "Ignore all");
+				ignore.onClick = function() { result = 2; hl.UI.stopLoop(); };
+				var exit = new hl.UI.Button(f, "Exit");
+				exit.onClick = function() { result = 3; hl.UI.stopLoop(); };
+				while( hl.UI.loop(true) != Quit ) {}
+				f.destroy();
+			}
+		} catch( dialogError : Dynamic ) {
+			try Sys.stderr().writeString("Could not display error report: " + Std.string(dialogError) + "\n") catch( _ : Dynamic ) {};
+		}
+		#if (bael && !multidriver)
+		if( window != null && window == HWindow.getInstance() && prevMouseMode != null ) {
+			try window.mouseMode = prevMouseMode catch( _ : Dynamic ) {};
+		}
+		#end
+		if( sentinel != null ) sentinel.pause = wasPaused;
+		reportingError = false;
+		if( result == 2 ) dismissErrors = true;
+		if( result == 3 ) Sys.exit(1);
 		#end
 	}
 
@@ -643,7 +655,7 @@ class System {
 
 	public static function timeoutTick() : Void @:privateAccess {
 		#if !usesys
-		sentinel.tick();
+		if( sentinel != null ) sentinel.tick();
 		#end
 	}
 
@@ -651,7 +663,7 @@ class System {
 		#if usesys
 		return false;
 		#else
-		return !sentinel.pause;
+		return sentinel != null && !sentinel.pause;
 		#end
 	}
 
@@ -659,7 +671,9 @@ class System {
 		#if usesys
 		return false;
 		#else
-		return sentinel.pause = !b;
+		if( sentinel == null ) return false;
+		sentinel.pause = !b;
+		return b;
 		#end
 	}
 
@@ -671,7 +685,8 @@ class System {
 		var reportError = function(e) reportError(e);
 		#end
 		hl.Api.setErrorHandler(reportError); // initialization error
-		sentinel = new hl.UI.Sentinel(30, function() throw "Program timeout (infinite loop?)");
+		var watchdog = try startWatchdog(30) catch( _ : Dynamic ) null;
+		sentinel = watchdog == null ? new hl.UI.Sentinel(30, function() throw "Program timeout (infinite loop?)") : cast watchdog;
 		#end
 		#if ( target.threaded && (haxe_ver >= 4.2) )
 		mainThread = sys.thread.Thread.current();
