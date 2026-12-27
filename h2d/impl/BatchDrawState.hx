@@ -28,6 +28,7 @@ class BatchDrawState {
 	var indexedBuffer:Buffer;
 	var indexedDirty = true;
 	var indexedDirtySlots:Array<Int> = [];
+	var indexedDirtyBreaks = 0;
 	var indexedUploadRanges:Array<Int> = [];
 	var packedMode = 0;
 	var arrayTexture:h3d.mat.TextureArray;
@@ -273,7 +274,14 @@ class BatchDrawState {
 	@:allow(h2d.SpriteBatch)
 	inline function invalidateIndexedSlot(slot:Int, hasTexture:Bool) {
 		if( indexedBuffer != null && !indexedDirty ) {
-			if( !hasTexture || indexedDirtySlots.length >= 1024 )
+			final pending = indexedDirtySlots.length;
+			if( pending == 0 )
+				indexedDirtyBreaks = 0;
+			else if( slot != indexedDirtySlots[pending - 1] + 1 )
+				indexedDirtyBreaks++;
+
+			// limit fragmented transfers while allowing large sequential edits
+			if( !hasTexture || indexedDirtyBreaks >= 1024 || pending >= (indexedBuffer.vertices >> 2) )
 				indexedDirty = true;
 			else
 				indexedDirtySlots.push(slot);
@@ -284,7 +292,8 @@ class BatchDrawState {
 	@:allow(h2d.TileGroup.TileGroupBlock)
 	@:access(h2d.SpriteBatch.BatchElement)
 	function drawTexturedInstances(ctx:RenderContext, obj:Drawable, mode:Int,
-			records:hxd.FloatBuffer, selected:Array<Int>, start:Int, end:Int, ?elements:Array<h2d.SpriteBatch.BatchElement>):Int {
+			records:hxd.FloatBuffer, selected:Array<Int>, start:Int, end:Int, ?elements:Array<h2d.SpriteBatch.BatchElement>,
+			?compaction:SpriteCompaction):Int {
 		if( head == tail ) {
 			if( indexedBuffer != null ) disposeIndexed();
 			return 0;
@@ -390,6 +399,9 @@ class BatchDrawState {
 			uploadChangedInstances(ctx, indexedMode, mode, records, elements);
 		}
 
+		if( compaction != null && !compaction.dispatch(ctx, indexedBuffer, end) )
+			return 0;
+
 		@:privateAccess ctx.prepareBatch(obj, indexedMode, false);
 		if( bindless ) {
 			ctx.beforeDraw();
@@ -398,8 +410,12 @@ class BatchDrawState {
 			ctx.swapTexture(arrayTexture);
 		}
 		final stream = @:privateAccess ctx.quadInstances;
-		stream.bind(indexedBuffer);
-		stream.draw(ctx.engine, indexedMode, start, end - start);
+		if( compaction == null ) {
+			stream.bind(indexedBuffer);
+			stream.draw(ctx.engine, indexedMode, start, end - start);
+		} else {
+			compaction.draw(ctx.engine, stream, indexedMode);
+		}
 		return indexedMode;
 	}
 
@@ -410,7 +426,7 @@ class BatchDrawState {
 		final fromStride = QuadInstances.format(mode).stride;
 		final stride = QuadInstances.format(indexedMode).stride;
 		final bindless = QuadInstances.isIndexed(indexedMode);
-		indexedDirtySlots.sort((a, b) -> a - b);
+		if( indexedDirtyBreaks != 0 ) indexedDirtySlots.sort((a, b) -> a - b);
 		data.grow((indexedDirtySlots[indexedDirtySlots.length - 1] + 1) * stride);
 		indexedUploadRanges.resize(0);
 

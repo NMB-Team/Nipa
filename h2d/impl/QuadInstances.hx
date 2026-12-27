@@ -63,7 +63,7 @@ class QuadInstances {
 
 	@:access(h2d.Tile)
 	static inline function write(data:hxd.FloatBuffer, pos:Int, mode:Int, t:h2d.Tile, x:Float, y:Float,
-			dx:Float, dy:Float, crossX:Float, crossY:Float, r:Float, g:Float, b:Float, a:Float) {
+			dx:Float, dy:Float, crossX:Float, crossY:Float, r:Float, g:Float, b:Float, a:Float, preserveAppearance = false) {
 		var u0 = t.u0, v0 = t.v0, u1 = t.u3, v1 = t.v3;
 		if( !isAffine(mode) ) {
 			// the sign encodes the atlas orientation after normalizing the rectangle
@@ -108,14 +108,18 @@ class QuadInstances {
 		emit(y);
 		emit(dx);
 		emit(dy);
-		emit(u0);
-		emit(v0);
-		emit(u1);
-		emit(v1);
-		emit(r);
-		emit(g);
-		emit(b);
-		emit(a);
+		if( preserveAppearance ) {
+			pos += 8;
+		} else {
+			emit(u0);
+			emit(v0);
+			emit(u1);
+			emit(v1);
+			emit(r);
+			emit(g);
+			emit(b);
+			emit(a);
+		}
 		if( isAffine(mode) ) {
 			emit(crossX);
 			emit(crossY);
@@ -181,11 +185,15 @@ class QuadInstances {
 		buffers[1] = buffer;
 	}
 
-	function draw(engine:h3d.Engine, mode:Int, start:Int, count:Int) {
-		buffers[0] = @:privateAccess engine.mem.get2DUnitQuad();
+	inline function draw(engine:h3d.Engine, mode:Int, start:Int, count:Int) {
 		commands.setCommand(count, 6);
+		drawCommands(engine, mode, commands, start);
+	}
+
+	function drawCommands(engine:h3d.Engine, mode:Int, args:h3d.impl.InstanceBuffer, start = 0) {
+		buffers[0] = @:privateAccess engine.mem.get2DUnitQuad();
 		var fmt = streamFormats[formatSlot(mode)];
-		engine.renderInstancedStreams(fmt, buffers, engine.mem.getQuadIndexes(4), commands,
+		engine.renderInstancedStreams(fmt, buffers, engine.mem.getQuadIndexes(4), args,
 			offset + start * format(mode).strideBytes);
 	}
 

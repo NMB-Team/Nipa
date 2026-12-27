@@ -255,6 +255,26 @@ class RenderContext extends h3d.impl.RenderContext {
 		engine.clear(color);
 	}
 
+	@:allow(h2d.impl.SpriteCompaction)
+	function compactSprites(link:hxsl.ShaderList, groups:Int) {
+		needInitShaders = true;
+		globals.resetChannels();
+		link.s.updateConstants(globals);
+		var program = hxsl.Cache.get().link(link, Compute);
+		engine.selectShader(program);
+		if( engine.shaderFailed ) return false;
+
+		shaderBuffers.grow(program);
+		fillGlobals(shaderBuffers, program);
+		engine.uploadShaderBuffers(shaderBuffers, Globals);
+		fillParams(shaderBuffers, program, link, true);
+		engine.uploadInstanceShaderBuffers(shaderBuffers);
+
+		var previous = engine.dispatches;
+		engine.computeDispatch(groups);
+		return engine.dispatches != previous;
+	}
+
 	function initShaders( shaders : hxsl.ShaderList, tail : hxsl.ShaderList ) {
 		needInitShaders = false;
 		currentShaders = shaders;

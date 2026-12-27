@@ -347,6 +347,8 @@ class SpriteBatch extends Drawable {
 	var blockBounds : Array<Float> = [];
 	var records = new hxd.FloatBuffer();
 	var resident : h3d.Buffer;
+	var compaction : h2d.impl.SpriteCompaction;
+	var preferCompaction = false;
 	var residentDirty : Array<Int> = [];
 	var uploadRanges : Array<Int> = [];
 	var residentAllDirty = false;
@@ -363,6 +365,7 @@ class SpriteBatch extends Drawable {
 	var primaryId = 0;
 	var primaryCount = 0;
 	var visibleCount = 0;
+	var missingTextures = 0;
 	var selectionSize = 0;
 	var selectionValid = false;
 	var selectionCulled = false;
@@ -510,6 +513,7 @@ class SpriteBatch extends Drawable {
 		sorted = true;
 		linearOrder = true;
 		blockBounds.resize(0);
+		preferCompaction = false;
 		state.clear();
 		state.disposeIndexed();
 		needsGeometry = true;
@@ -794,7 +798,7 @@ class SpriteBatch extends Drawable {
 			blockBounds[block + 3] = Math.isNaN(bottom) ? Math.POSITIVE_INFINITY : Math.max(blockBounds[block + 3], bottom);
 		}
 
-		QuadInstances.write(records, slot * stride, mode, t, x, y, dx, dy, crossX, crossY, e.r, e.g, e.b, e.a);
+		QuadInstances.write(records, slot * stride, mode, t, x, y, dx, dy, crossX, crossY, e.r, e.g, e.b, e.a, flags == TRANSFORM_DIRTY);
 	}
 
 	inline function setSlotTexture(slot:Int, texture:h3d.mat.Texture, visible:Bool) {
@@ -802,6 +806,8 @@ class SpriteBatch extends Drawable {
 		var id = !visible ? 0 : texture == null ? -1 : texture.id;
 		if( previous != id ) {
 			textureIds[slot] = id;
+			if( previous == -1 ) missingTextures--;
+			if( id == -1 ) missingTextures++;
 			if( previous != 0 ) {
 				visibleCount--;
 				if( previous == primaryId ) primaryCount--;
@@ -839,9 +845,8 @@ class SpriteBatch extends Drawable {
 
 		state.clear();
 		var useBlocks = linearOrder && orderEnd - orderStart == count && ((orderEnd + BLOCK_MASK) >> BLOCK_SHIFT) <= (blockBounds.length >> 2);
-		var singleTexture = primaryCount == visibleCount && primaryCount > 0;
 		#if (hl && bael && nipa_native_sprite_jobs)
-		if( count >= 128 && singleTexture ) {
+		if( count >= 128 && primaryCount == visibleCount && primaryCount > 0 ) {
 			if( selected.length < visibleCount ) selected[visibleCount - 1] = 0;
 			var size = NativeJobs.selectSpriteInstances(hl.Bytes.getArray(order), orderStart, orderEnd,
 				hl.Bytes.getArray(textureIds), hl.Bytes.getArray(bounds), hl.Bytes.getArray(selected),
@@ -863,11 +868,14 @@ class SpriteBatch extends Drawable {
 		var activeSlot = -1;
 		var activeId = 0;
 		var runId = 0;
+		// a missing texture inherits the preceding binding even when its sprite is culled
+		final independent = missingTextures == 0;
+		final directSlots = useBlocks && visibleCount == count && independent;
 		var blockEnd = orderStart;
 		var inside = false;
 		var i = orderStart;
 		while( i < orderEnd ) {
-			if( useBlocks && singleTexture && viewport != null && i == blockEnd ) {
+			if( useBlocks && independent && viewport != null && i == blockEnd ) {
 				var block = (i >> BLOCK_SHIFT) << 2;
 				blockEnd = hxd.Math.imin(orderEnd, (i + BLOCK_SIZE) & ~BLOCK_MASK);
 				var left = blockBounds[block], right = blockBounds[block + 1];
@@ -880,19 +888,27 @@ class SpriteBatch extends Drawable {
 				inside = left >= viewport.xMin && right <= viewport.xMax && top >= viewport.yMin && bottom <= viewport.yMax;
 			}
 
-			var slot = order[i++];
-			if( slot < 0 ) continue;
-			var id = textureIds[slot];
-			if( id == 0 ) continue;
-			if( id > 0 ) {
-				activeId = id;
-				activeSlot = slot;
+			var slot = directSlots ? i : order[i];
+			i++;
+			if( !directSlots ) {
+				if( slot < 0 ) continue;
+				var id = textureIds[slot];
+				if( id == 0 ) continue;
+				if( id > 0 ) {
+					activeId = id;
+					activeSlot = slot;
+				}
 			}
 
 			if( viewport != null && !inside ) {
 				var b = ((slot & ~BLOCK_MASK) << 2) + (slot & BLOCK_MASK);
 				if( bounds[b + BLOCK_SIZE] < viewport.xMin || bounds[b] > viewport.xMax ||
 					bounds[b + 3 * BLOCK_SIZE] < viewport.yMin || bounds[b + 2 * BLOCK_SIZE] > viewport.yMax ) continue;
+			}
+
+			if( directSlots ) {
+				activeId = textureIds[slot];
+				activeSlot = slot;
 			}
 
 			if( activeId != runId ) {
@@ -943,6 +959,12 @@ class SpriteBatch extends Drawable {
 
 		instanceRuns.push(size);
 		return true;
+	}
+
+	@:access(h2d.RenderContext)
+	function canCompact(ctx:RenderContext) {
+		return count >= 8192 && linearOrder && orderStart == 0 && orderEnd == count && visibleCount == count &&
+			(primaryCount == count || ctx.canBatchTextures()) && h2d.impl.SpriteCompaction.supported(ctx.engine, count);
 	}
 
 	function uploadResident(mode:Int) {
@@ -1139,7 +1161,35 @@ class SpriteBatch extends Drawable {
 		}
 
 		if( mode != 0 ) {
+			// compact on the CPU when updating the source would cost more than uploading the selection
+			var heavyChurn = storageChangeFrame == ctx.frame && storageChangedSlots >= (count >> 2);
+			if( cull && preferCompaction && !heavyChurn && (changed || !selectionCulled || selectionBounds.xMin != drawViewport.xMin ||
+				selectionBounds.xMax != drawViewport.xMax || selectionBounds.yMin != drawViewport.yMin ||
+				selectionBounds.yMax != drawViewport.yMax) && canCompact(ctx) ) {
+				if( compaction == null ) compaction = new h2d.impl.SpriteCompaction();
+				compaction.viewport.load(drawViewport);
+				needsGeometry = true;
+
+				if( primaryCount == count ) {
+					uploadResident(mode);
+					if( compaction.dispatch(ctx, resident, count) ) {
+						if( ctx.prepareBatch(obj, mode) ) {
+							ctx.swapTexture(elements[0].t.getTexture());
+							compaction.draw(ctx.engine, @:privateAccess ctx.quadInstances, mode);
+						}
+						return;
+					}
+				} else {
+					// keep the complete texture table resident while cameras move
+					select(null);
+					if( state.drawTexturedInstances(ctx, obj, mode, records, null, 0, count, elements, compaction) != 0 )
+						return;
+				}
+			}
+
 			var size = select(cull ? drawViewport : null);
+			preferCompaction = cull && size >= 4096 && size >= (count >> 2) && !selectionDirect &&
+				canCompact(ctx) && !hasInstanceRuns(size);
 			needsGeometry = true;
 			if( size == 0 ) return;
 
@@ -1211,6 +1261,9 @@ class SpriteBatch extends Drawable {
 
 	override function onRemove() {
 		state.disposeIndexed();
+		compaction?.dispose();
+		compaction = null;
+		preferCompaction = false;
 		super.onRemove();
 		if( resident != null ) {
 			resident.dispose();
