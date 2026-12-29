@@ -362,16 +362,20 @@ class Image extends Resource {
 				#else
 				var png = new format.png.Reader(new haxe.io.BytesInput(bytes));
 				png.checkCRC = false;
-				pixels = Pixels.alloc(inf.width, inf.height, inf.pixelFormat);
 				var pdata = png.read();
-				switch (inf.pixelFormat) {
-					case BGRA:
-						format.png.Tools.extract32(pdata, pixels.bytes, false);
-					case R16U, RG16U, RGB16U, RGBA16U:
-						format.png.Tools.extract(pdata, pixels.bytes, inf.pixelFormat == RGBA16U && format.png.Tools.getHeader(pdata)
-							.color.match(ColTrue(false)));
-					default:
-						throw "No support to decode " + inf.pixelFormat + " on this platform (" + entry.path + ")";
+				if (format.png.Tools.getHeader(pdata).color == ColIndexed) {
+					pixels = hxd.fmt.IndexedPng.decode(pdata);
+				} else {
+					pixels = Pixels.alloc(inf.width, inf.height, inf.pixelFormat);
+					switch (inf.pixelFormat) {
+						case BGRA:
+							format.png.Tools.extract32(pdata, pixels.bytes, false);
+						case R16U, RG16U, RGB16U, RGBA16U:
+							format.png.Tools.extract(pdata, pixels.bytes, inf.pixelFormat == RGBA16U && format.png.Tools.getHeader(pdata)
+								.color.match(ColTrue(false)));
+						default:
+							throw "No support to decode " + inf.pixelFormat + " on this platform (" + entry.path + ")";
+					}
 				}
 				#end
 			case Qoi:
