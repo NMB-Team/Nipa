@@ -1175,6 +1175,9 @@ class OpenGLDriver extends Driver {
 	}
 
 	function getChannels( t : Texture ) {
+		#if (hl && bael)
+		if( t.channelFmt != null ) return t.channelFmt;
+		#end
 		return switch( t.internalFmt ) {
 		case GL.RGBA32F, GL.RGBA16F: GL.RGBA;
 		#if !js
@@ -1361,7 +1364,10 @@ class OpenGLDriver extends Driver {
 		#if (hl && bael)
 		if( bind == GL.TEXTURE_2D && supportsIndexed2D() && t.format.match(RGBA | BGRA | SRGB_ALPHA) ) {
 			tt.immutable2D = true;
-			if( tt.internalFmt == GL.RGBA ) tt.internalFmt = GL.RGBA8;
+			if( tt.internalFmt == GL.RGBA ) {
+				tt.internalFmt = GL.RGBA8;
+				tt.channelFmt = GL.RGBA;
+			}
 			gl.texStorage2D(bind, mipCount, tt.internalFmt, tt.width, tt.height);
 			checkError();
 		} else

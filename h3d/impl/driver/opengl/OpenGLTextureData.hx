@@ -13,6 +13,7 @@ typedef OpenGLTextureData = {
 	var width : Int;
 	var height : Int;
 	var internalFmt : Int;
+	@:optional var channelFmt : Null<Int>;
 	var pixelFmt : Int;
 	var bits : Int;
 	var bind : Int;
