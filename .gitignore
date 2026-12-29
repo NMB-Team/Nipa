@@ -16,3 +16,4 @@ bin
 /tests/*
 .DS_Store
 benchmarks
+nipa-validation

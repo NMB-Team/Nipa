@@ -30,6 +30,7 @@ class Buffer {
 	var allocPos : hxd.impl.AllocPos;
 	var engine : h3d.Engine;
 	var lastFrame : Int;
+	var memoryIndex = -1;
 
 	@:allow(h3d.impl.driver.Driver) var vbuf : h3d.impl.driver.GPUBuffer;
 	#if (hl && bael)

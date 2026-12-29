@@ -39,6 +39,10 @@ private class Stage {
 	public var resources:Array<Dynamic> = [];
 	public var offsets:Array<Int> = [];
 	public var groups:Map<String,GPUBindGroup> = [];
+	public var lastGroup:GPUBindGroup;
+	public var lastKeys:Array<String> = [];
+	public var dynamicBindings:Array<Int> = [];
+	public var dynamicOffsets:Array<Int> = [];
 
 	public function new() {}
 }
@@ -56,7 +60,20 @@ private class Program {
 }
 
 private typedef UniformPage = {buffer:GPU_Buffer, used:Int, id:Int};
-private typedef VertexStream = {buffer:GPU_Buffer, stride:Int, attributes:Array<GPUVertexAttribute>};
+private typedef VertexStream = {bufferIndex:Int, buffer:GPU_Buffer, stride:Int, attributes:Array<GPUVertexAttribute>};
+private typedef PipelineState = {
+	var program:Program;
+	var bits:Int;
+	var colorMask:Int;
+	var stencilMasks:Int;
+	var stencilOps:Int;
+	var depthBias:Float;
+	var slopeBias:Float;
+	var depthReadOnly:Bool;
+	var colorFormats:Array<GPUTextureFormat>;
+	var depthFormat:GPUTextureFormat;
+	var streamLayout:String;
+};
 
 /** WebGPU graphics backend. All GPU handles originate from Bael. */
 @:access(h3d.Buffer)
@@ -87,6 +104,21 @@ class WebGPUDriver extends Driver {
 	var inFlight:Array<{retired:Array<{function destroy():Void;}>, pages:Array<UniformPage>}> = [];
 	#end
 	var streams:Array<VertexStream> = [];
+	var streamMapping:Array<BufferMapping>;
+	var streamFormat:BufferFormat;
+	var streamLayout = "";
+	var pipelineState:PipelineState;
+	var lastPipeline:GPURenderPipeline;
+
+	// command state belongs to a single render pass
+	var boundPipeline:GPURenderPipeline;
+	var boundGroups:Array<GPUBindGroup> = [];
+	var boundOffsets:Array<Array<Int>> = [[], []];
+	var boundVertices:Array<GPU_Buffer> = [];
+	var boundIndex:GPU_Buffer;
+	var boundIndexFormat:GPUIndexFormat;
+	var boundZone:Array<Int>;
+	var boundStencil = -1;
 	var pendingFree:Array<{function destroy():Void;}> = [];
 	var pages:Array<UniformPage> = [];
 	var freePages:Array<UniformPage> = [];
@@ -185,11 +217,21 @@ class WebGPUDriver extends Driver {
 		passDesc = null;
 	}
 
+	function resetPassState() {
+		boundPipeline = null;
+		boundGroups.resize(0);
+		boundVertices.resize(0);
+		boundIndex = null;
+		boundZone = null;
+		boundStencil = -1;
+	}
+
 	function finishPass() {
 		if(clearPending && renderPass == null) startPass();
 		if(renderPass != null) {
 			renderPass.end();
 			renderPass = null;
+			resetPassState();
 		}
 	}
 
@@ -285,6 +327,14 @@ class WebGPUDriver extends Driver {
 		if(defaultDepth != null && defaultDepth.t != null) {disposeTexture(defaultDepth);defaultDepth.t=null;}
 		if(mipIndices != null) mipIndices.destroy();
 		programs.clear();variants.clear();samplers.clear();mipPipelines.clear();
+		current = null;
+		pipelineState = null;
+		lastPipeline = null;
+		streamMapping = null;
+		streamFormat = null;
+		streamLayout = "";
+		streams.resize(0);
+		resetPassState();
 		#if js surface.dispose(); #else surface.destroy(); #end
 	}
 
@@ -612,6 +662,7 @@ class WebGPUDriver extends Driver {
 					entries.push({binding:b.binding,visibility:visibility,buffer:{type:kind == Uniform ? Uniform : kind == RW ? Storage : Read_only_storage}});
 				default:
 					entries.push({binding:b.binding,visibility:visibility,buffer:{type:Uniform, minBindingSize:b.variable.type.size()*4,hasDynamicOffset:true}});
+					s.dynamicBindings.push(b.binding);
 			}
 		}
 
@@ -771,20 +822,47 @@ class WebGPUDriver extends Driver {
 
 	function bind(stage:Stage,group:Int,?compute:GPUComputePassEncoder) {
 		if(stage.resources.length == 0) return;
-		for(r in stage.resources) if(r != null && r.texture != null) { var t:h3d.mat.Texture = r.texture; t.lastFrame = hxd.Timer.frameCount; }
-		var key = [for(r in stage.resources) r == null ? "-" : r.key].join("|");
-		var g = stage.groups.get(key);
-		if(g == null) {
-			var entries = [for(i=>r in stage.resources) if(r != null) {binding:i,resource:cast r.resource}];
-			g = device.createBindGroup({layout:stage.layout,entries:entries});
+		var same = stage.lastGroup != null && stage.resources.length == stage.lastKeys.length;
+		for(i => r in stage.resources) {
+			if(r != null && r.texture != null) {
+				var t:h3d.mat.Texture = r.texture;
+				t.lastFrame = hxd.Timer.frameCount;
+			}
+			if(same && stage.lastKeys[i] != (r == null ? "-" : r.key)) same = false;
+		}
+		var g = stage.lastGroup;
+		if(!same) {
+			var keys = stage.lastKeys;
+			keys.resize(stage.resources.length);
+			for(i => r in stage.resources) keys[i] = r == null ? "-" : r.key;
+			var key = keys.join("|");
+			g = stage.groups.get(key);
+			if(g == null) {
+				var entries = [for(i=>r in stage.resources) if(r != null) {binding:i,resource:cast r.resource}];
+				g = device.createBindGroup({layout:stage.layout,entries:entries});
 
-			// bounded cache; WebGPU owns the submitted references
-			if(Lambda.count(stage.groups) >= 512) stage.groups.clear();
-			stage.groups.set(key,g);
+				// bounded cache; WebGPU owns the submitted references
+				if(Lambda.count(stage.groups) >= 512) stage.groups.clear();
+				stage.groups.set(key,g);
+			}
+			stage.lastGroup = g;
 		}
 
-		var offsets = [for(b in stage.bindings) if(switch(b.variable.type) {case TArray(t,_) if(t.match(TSampler(_,_))):false;case TBuffer(_,_,_):false;default:true;}) stage.offsets[b.binding]];
-		if(compute == null) renderPass.setBindGroup(group,g,offsets); else compute.setBindGroup(group,g,offsets);
+		var offsets = compute == null ? boundOffsets[group] : stage.dynamicOffsets;
+		var count = stage.dynamicBindings.length;
+		if(compute == null && boundGroups[group] == g && offsets.length == count) {
+			var unchanged = true;
+			for(i in 0...count)
+				if(offsets[i] != stage.offsets[stage.dynamicBindings[i]]) {unchanged = false; break;}
+			if(unchanged) return;
+		}
+
+		offsets.resize(count);
+		for(i in 0...count) offsets[i] = stage.offsets[stage.dynamicBindings[i]];
+		if(compute == null) {
+			renderPass.setBindGroup(group,g,offsets);
+			boundGroups[group] = g;
+		} else compute.setBindGroup(group,g,offsets);
 	}
 
 	override function selectBuffer(buffer:h3d.Buffer) {
@@ -792,10 +870,23 @@ class WebGPUDriver extends Driver {
 	}
 
 	override function selectMultiBuffers(format:hxd.BufferFormat.MultiFormat,buffers:Array<h3d.Buffer>) {
-		streams = [];
-
-		var byBuffer:Map<Int,VertexStream> = [];
 		var map = format == null ? buffers[0].format.resolveMapping(current.format) : format.resolveMapping(current.format);
+		// the mapping is cached by BufferFormat; buffer allocations may still change
+		if(streamMapping == map && streamFormat == current.format) {
+			var same = true;
+			for(s in streams)
+				if(s.stride != buffers[s.bufferIndex].format.strideBytes) {same = false; break;}
+			if(same) {
+				for(s in streams) {
+					var d:BufferData = buffers[s.bufferIndex].vbuf;
+					s.buffer = d.buf;
+				}
+				return;
+			}
+		}
+
+		streams = [];
+		var byBuffer:Map<Int,VertexStream> = [];
 		for(i => m in map) {
 			var b = buffers[m.bufferIndex];
 			var d:BufferData = b.vbuf;
@@ -815,12 +906,15 @@ class WebGPUDriver extends Driver {
 
 			var stream = byBuffer.get(m.bufferIndex);
 			if(stream == null) {
-				stream = {buffer:d.buf,stride:b.format.strideBytes,attributes:[]};
+				stream = {bufferIndex:m.bufferIndex,buffer:d.buf,stride:b.format.strideBytes,attributes:[]};
 				byBuffer.set(m.bufferIndex,stream);streams.push(stream);
 			}
 
 			stream.attributes.push({shaderLocation:i,offset:m.offset,format:cast fmt});
 		}
+		streamMapping = map;
+		streamFormat = current.format;
+		streamLayout = [for(s in streams) s.stride+":"+[for(a in s.attributes) '${a.shaderLocation}:${a.offset}:${a.format}'].join(",")].join(";");
 	}
 
 	static var STENCIL:Array<GPUStencilOperation> = [Keep,Zero,Replace,Increment_clamp,Increment_wrap,Decrement_clamp,Decrement_wrap,Invert];
@@ -830,25 +924,43 @@ class WebGPUDriver extends Driver {
 
 	function pipeline():GPURenderPipeline {
 		var stencil = pass.stencil;
-		var keyParts:Array<Dynamic> = [@:privateAccess pass.bits,pass.colorMask,stencil == null ? 0 : @:privateAccess stencil.maskBits,stencil == null ? 0 : @:privateAccess stencil.opBits,depthBias,slopeBias,depthReadOnly,colorFormats.join(","),depthFormat,[for(s in streams) s.stride+":"+[for(a in s.attributes) '${a.shaderLocation}:${a.offset}:${a.format}'].join(",")].join(";")]; var key = keyParts.join("|");
+		var bits = @:privateAccess pass.bits;
+		// reference is dynamic render-pass state, not pipeline state
+		var stencilMasks = stencil == null ? -1 : stencil.readMask | (stencil.writeMask << 8);
+		var stencilOps = stencil == null ? 0 : @:privateAccess stencil.opBits;
+		var state = pipelineState;
+		if(state != null && state.program == current && state.bits == bits && state.colorMask == pass.colorMask
+			&& state.stencilMasks == stencilMasks && state.stencilOps == stencilOps
+			&& state.depthBias == depthBias && state.slopeBias == slopeBias && state.depthReadOnly == depthReadOnly
+			&& state.colorFormats == colorFormats && state.depthFormat == depthFormat && state.streamLayout == streamLayout)
+			return lastPipeline;
+
+		var keyParts:Array<Dynamic> = [bits,pass.colorMask,stencilMasks,stencilOps,depthBias,slopeBias,depthReadOnly,colorFormats.join(","),depthFormat,streamLayout];
+		var key = keyParts.join("|");
 		var p = current.pipelines.get(key);
-		if(p != null) return p;
-
-		var layouts:Array<GPUVertexBufferLayout> = [for(s in streams) {arrayStride:s.stride,attributes:s.attributes}];
-		var targets:Array<GPUColorTargetState> = [for(f in colorFormats) {format:f,writeMask:pass.colorMask,blend:pass.blendSrc == One && pass.blendDst == Zero && pass.blendAlphaSrc == One && pass.blendAlphaDst == Zero && pass.blendOp == Add && pass.blendAlphaOp == Add ? null : {color:{operation:OP[pass.blendOp.getIndex()],srcFactor:BLEND[pass.blendSrc.getIndex()],dstFactor:BLEND[pass.blendDst.getIndex()]},alpha:{operation:OP[pass.blendAlphaOp.getIndex()],srcFactor:BLEND[pass.blendAlphaSrc.getIndex()],dstFactor:BLEND[pass.blendAlphaDst.getIndex()]}}}];
-		var desc:GPURenderPipelineDescriptor = {layout:current.layout,vertex:{module:current.vertex.module,entryPoint:"main",buffers:layouts},fragment:{module:current.fragment.module,entryPoint:"main",targets:targets},primitive:{topology:Triangle_list,frontFace:CW,cullMode:switch(pass.culling){case Back:Back;case Front:Front;default:None;}}};
-		if(depthFormat != null) {
-			desc.depthStencil = {format:depthFormat,depthWriteEnabled:pass.depthWrite && !depthReadOnly,depthCompare:CMP[pass.depthTest.getIndex()],depthBias:Std.int(depthBias),depthBiasSlopeScale:slopeBias};
-			if(stencil != null && (depthFormat == Depth24plus_stencil8 || depthFormat == Depth32float_stencil8)) {
-				desc.depthStencil.stencilReadMask = stencil.readMask;
-				desc.depthStencil.stencilWriteMask = depthReadOnly ? 0 : stencil.writeMask;
-				desc.depthStencil.stencilFront = {compare:CMP[stencil.frontTest.getIndex()],failOp:STENCIL[stencil.frontSTfail.getIndex()],depthFailOp:STENCIL[stencil.frontDPfail.getIndex()],passOp:STENCIL[stencil.frontPass.getIndex()]};
-				desc.depthStencil.stencilBack = {compare:CMP[stencil.backTest.getIndex()],failOp:STENCIL[stencil.backSTfail.getIndex()],depthFailOp:STENCIL[stencil.backDPfail.getIndex()],passOp:STENCIL[stencil.backPass.getIndex()]};
+		if(p == null) {
+			var layouts:Array<GPUVertexBufferLayout> = [for(s in streams) {arrayStride:s.stride,attributes:s.attributes}];
+			var targets:Array<GPUColorTargetState> = [for(f in colorFormats) {format:f,writeMask:pass.colorMask,blend:pass.blendSrc == One && pass.blendDst == Zero && pass.blendAlphaSrc == One && pass.blendAlphaDst == Zero && pass.blendOp == Add && pass.blendAlphaOp == Add ? #if js js.Lib.undefined #else null #end : {color:{operation:OP[pass.blendOp.getIndex()],srcFactor:BLEND[pass.blendSrc.getIndex()],dstFactor:BLEND[pass.blendDst.getIndex()]},alpha:{operation:OP[pass.blendAlphaOp.getIndex()],srcFactor:BLEND[pass.blendAlphaSrc.getIndex()],dstFactor:BLEND[pass.blendAlphaDst.getIndex()]}}}];
+			var desc:GPURenderPipelineDescriptor = {layout:current.layout,vertex:{module:current.vertex.module,entryPoint:"main",buffers:layouts},fragment:{module:current.fragment.module,entryPoint:"main",targets:targets},primitive:{topology:Triangle_list,frontFace:CW,cullMode:switch(pass.culling){case Back:Back;case Front:Front;default:None;}}};
+			if(depthFormat != null) {
+				desc.depthStencil = {format:depthFormat,depthWriteEnabled:pass.depthWrite && !depthReadOnly,depthCompare:CMP[pass.depthTest.getIndex()],depthBias:Std.int(depthBias),depthBiasSlopeScale:slopeBias};
+				if(stencil != null && (depthFormat == Depth24plus_stencil8 || depthFormat == Depth32float_stencil8)) {
+					desc.depthStencil.stencilReadMask = stencil.readMask;
+					desc.depthStencil.stencilWriteMask = depthReadOnly ? 0 : stencil.writeMask;
+					desc.depthStencil.stencilFront = {compare:CMP[stencil.frontTest.getIndex()],failOp:STENCIL[stencil.frontSTfail.getIndex()],depthFailOp:STENCIL[stencil.frontDPfail.getIndex()],passOp:STENCIL[stencil.frontPass.getIndex()]};
+					desc.depthStencil.stencilBack = {compare:CMP[stencil.backTest.getIndex()],failOp:STENCIL[stencil.backSTfail.getIndex()],depthFailOp:STENCIL[stencil.backDPfail.getIndex()],passOp:STENCIL[stencil.backPass.getIndex()]};
+				}
 			}
-		}
 
-		p = device.createRenderPipeline(desc);
-		current.pipelines.set(key,p);
+			p = device.createRenderPipeline(desc);
+			current.pipelines.set(key,p);
+		}
+		pipelineState = {
+			program:current, bits:bits, colorMask:pass.colorMask, stencilMasks:stencilMasks, stencilOps:stencilOps,
+			depthBias:depthBias, slopeBias:slopeBias, depthReadOnly:depthReadOnly,
+			colorFormats:colorFormats, depthFormat:depthFormat, streamLayout:streamLayout
+		};
+		lastPipeline = p;
 
 		return p;
 	}
@@ -1008,15 +1120,33 @@ class WebGPUDriver extends Driver {
 		if(pass.culling == Both || zone[2] == 0 || zone[3] == 0) return;
 		if(pass.wireframe) throw "WebGPU: wireframe is not supported";
 		startPass();
-		renderPass.setPipeline(pipeline());
-		if(pass.stencil != null) renderPass.setStencilReference(pass.stencil.reference);
-		renderPass.setScissorRect(zone[0],zone[1],zone[2],zone[3]);
+		var p = pipeline();
+		if(boundPipeline != p) {
+			renderPass.setPipeline(p);
+			boundPipeline = p;
+		}
+		if(pass.stencil != null && boundStencil != pass.stencil.reference) {
+			renderPass.setStencilReference(pass.stencil.reference);
+			boundStencil = pass.stencil.reference;
+		}
+		if(boundZone == null || boundZone[0] != zone[0] || boundZone[1] != zone[1] || boundZone[2] != zone[2] || boundZone[3] != zone[3]) {
+			renderPass.setScissorRect(zone[0],zone[1],zone[2],zone[3]);
+			boundZone = zone;
+		}
 		bind(current.vertex,0);
 		bind(current.fragment,1);
-		for(i=>s in streams) renderPass.setVertexBuffer(i,s.buffer);
+		for(i=>s in streams) if(boundVertices[i] != s.buffer) {
+			renderPass.setVertexBuffer(i,s.buffer);
+			boundVertices[i] = s.buffer;
+		}
 
 		var d:BufferData = ibuf.vbuf;
-		renderPass.setIndexBuffer(d.buf,ibuf.format.strideBytes == 2 ? Uint16 : Uint32);
+		var indexFormat:GPUIndexFormat = ibuf.format.strideBytes == 2 ? Uint16 : Uint32;
+		if(boundIndex != d.buf || boundIndexFormat != indexFormat) {
+			renderPass.setIndexBuffer(d.buf,indexFormat);
+			boundIndex = d.buf;
+			boundIndexFormat = indexFormat;
+		}
 		renderPass.drawIndexed(ntriangles*3,1,startIndex,0,0);
 	}
 }

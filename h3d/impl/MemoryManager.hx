@@ -179,6 +179,7 @@ class MemoryManager {
 			tryFreeMemory();
 		}
 		bufferMemory += driver.getBufferMemSize(b);
+		b.memoryIndex = buffers.length;
 		buffers.push(b);
 	}
 
@@ -187,9 +188,17 @@ class MemoryManager {
 		#if (hl && bael)
 		b.indexedDrawGeneration = null;
 		#end
-		// in case it was allocated with a previous memory manager
-		if( buffers.remove(b) )
-		bufferMemory -= driver.getBufferMemSize(b);
+		// validate ownership in case it was allocated with a previous memory manager
+		var index = b.memoryIndex;
+		b.memoryIndex = -1;
+		if( index >= 0 && index < buffers.length && buffers[index] == b ) {
+			var last = buffers.pop();
+			if( last != b ) {
+				buffers[index] = last;
+				last.memoryIndex = index;
+			}
+			bufferMemory -= driver.getBufferMemSize(b);
+		}
 		driver.disposeBuffer(b);
 		b.vbuf = null;
 	}
