@@ -255,27 +255,19 @@ class Pixels {
 		while( tw < w ) tw <<= 1;
 		while( th < h ) th <<= 1;
 		if( w == tw && h == th ) return this;
+		if( format.match(S3TC(_)) ) invalidFormat();
 		var bpp = bytesPerPixel;
 		var out = haxe.io.Bytes.alloc(tw * th * bpp);
-		var p = 0, b = offset;
-		for( y in 0...h ) {
-			out.blit(p, bytes, b, w * bpp);
-			p += w * bpp;
-			b += w * bpp;
-			for( i in 0...((tw - w) * bpp) >> 2 ) {
-				out.setInt32(p, 0);
-				p += 4;
-			}
-		}
-		for( i in 0...((th - h) * tw * bpp) >> 2 ) {
-			out.setInt32(p, 0);
-			p += 4;
-		}
+		for( y in 0...h )
+			out.blit(y * tw * bpp, bytes, offset + y * stride, w * bpp);
 		if( copy )
 			return new Pixels(tw, th, out, format);
 		bytes = out;
+		offset = 0;
 		width = tw;
 		height = th;
+		innerFormat = format;
+		flags.unset(ReadOnly);
 		return this;
 	}
 
@@ -359,12 +351,13 @@ class Pixels {
 			var nbytes = haxe.io.Bytes.alloc(width * height);
 			var out : hxd.impl.UncheckedBytes = nbytes;
 			for( i in 0...width*height )
-				out[i] = bytes[i << 2];
+				out[i] = bytes[offset + (i << 2)];
 			this.bytes = nbytes;
+			offset = 0;
 
 		case [R32F, RGBA|BGRA]:
 			var fbytes = this.bytes;
-			var p = 0;
+			var p = offset;
 			for( i in 0...width*height ) {
 				var v = Std.int(fbytes.getFloat(p)*255);
 				if( v < 0 ) v = 0 else if( v > 255 ) v = 255;
@@ -378,17 +371,18 @@ class Pixels {
 			var nbytes = haxe.io.Bytes.alloc(width * height * 4);
 			var fbytes = this.bytes;
 			for( i in 0...width*height ) {
-				var nv = fbytes.getUInt16(i << 1);
+				var nv = fbytes.getUInt16(offset + (i << 1));
 				nbytes.setFloat(i << 2, nv / 65535.0);
 			}
 			this.bytes = nbytes;
+			offset = 0;
 
 		case [RGBA32F, R32F]:
 			var nbytes = haxe.io.Bytes.alloc(this.height * this.width * 4);
-			var out : hxd.impl.UncheckedBytes = nbytes;
 			for( i in 0 ... this.width * this.height )
-				nbytes.setFloat(i << 2, this.bytes.getFloat(i << 4));
+				nbytes.setFloat(i << 2, this.bytes.getFloat(offset + (i << 4)));
 			this.bytes = nbytes;
+			offset = 0;
 
 		case [S3TC(a),S3TC(b)] if( a == b ):
 			// nothing
@@ -415,7 +409,8 @@ class Pixels {
 		case [S3TC(ver), _]:
 			if( (width|height)&3 != 0 ) throw "Texture size should be 4x4 multiple";
 			var out = haxe.io.Bytes.alloc(width * height * 4);
-			decodeDXT(this.bytes.sub(offset, this.bytes.length - offset), out, width, height, ver);
+			if( !decodeDXT(this.bytes.sub(offset, this.bytes.length - offset), out, width, height, ver) )
+				throw "Unsupported or invalid DDS compression format " + ver;
 			offset = 0;
 			this.bytes = out;
 			innerFormat = RGBA;
@@ -815,11 +810,6 @@ class Pixels {
 		return mkColor(BIT5[(c & 0xFC00) >> 11], BIT6[(c & 0x07E0) >> 5], BIT5[(c & 0x001F)], a);
 	}
 
-	static inline function dxtColor2(c0:Int, c1:Int, a:Int) {
-		return mkColor((BIT5[(c0 & 0xFC00) >> 11] + BIT5[(c1 & 0xFC00) >> 11]) >> 1, (BIT6[(c0 & 0x07E0) >> 5] + BIT6[(c1 & 0x07E0) >> 5]) >> 1,
-			(BIT5[c0 & 0x001F] + BIT5[c1 & 0x001F]) >> 1, a);
-	}
-
 	static inline function dxtColor3(c0:Int, c1:Int, a:Int) {
 		return mkColor(Std.int((2 * BIT5[(c0 & 0xFC00) >> 11] + BIT5[(c1 & 0xFC00) >> 11]) / 3),
 			Std.int((2 * BIT6[(c0 & 0x07E0) >> 5] + BIT6[(c1 & 0x07E0) >> 5]) / 3), Std.int((2 * BIT5[c0 & 0x001F] + BIT5[c1 & 0x001F]) / 3), a);
@@ -874,9 +864,9 @@ class Pixels {
 			case 1:
 				return dxtColor1(c1, a);
 			case 2:
-				return (c0 > c1) ? dxtColor3(c0, c1, a) : dxtColor2(c0, c1, a);
+				return dxtColor3(c0, c1, a);
 			case 3:
-				return (c0 > c1) ? dxtColor3(c1, c0, a) : 0;
+				return dxtColor3(c1, c0, a);
 		}
 		return 0;
 	}
@@ -923,13 +913,19 @@ class Pixels {
 		return colorValues;
 	};
 
+	static inline function dxtChannel(data:haxe.io.Bytes, pos:Int, pixel:Int):Int {
+		var bit = pixel * 3;
+		var byte = pos + 2 + (bit >> 3);
+		var shift = bit & 7;
+		var index = data.get(byte) >> shift;
+		if( shift > 5 )
+			index |= data.get(byte + 1) << (8 - shift);
+		return dxtAlpha(data.get(pos), data.get(pos + 1), index & 7);
+	}
+
 	static function decodeDXT(data:haxe.io.Bytes, out:haxe.io.Bytes, width:Int, height:Int, format:Int) {
-		var index = 0;
-		var write = 0;
-		var alpha = [];
-		for (i in 0...16) {
-			alpha.push(0);
-		}
+		if( format < 1 || format > 5 || data.length < calcDataSize(width, height, S3TC(format)) )
+			return false;
 		var offset = 0;
 		switch (format) {
 			case 1:
@@ -954,85 +950,30 @@ class Pixels {
 					}
 				}
 				return true;
-			case 2:
-				for (y in 0...(height >> 2)) {
-					for (x in 0...(width >> 2)) {
-						var ap = 0;
-						for (k in 0...4) {
-							var a0 = data.get(index++);
-							var a1 = data.get(index++);
-							alpha[ap++] = 17 * ((a0 & 0xF0) >> 4);
-							alpha[ap++] = 17 * (a0 & 0x0F);
-							alpha[ap++] = 17 * ((a1 & 0xF0) >> 4);
-							alpha[ap++] = 17 * (a1 & 0x0F);
+			case 2, 3, 4, 5:
+				var blockSize = format == 4 ? 8 : 16;
+				for( by in 0...(height >> 2) ) {
+					for( bx in 0...(width >> 2) ) {
+						var c0 = format <= 3 ? data.getUInt16(offset + 8) : 0;
+						var c1 = format <= 3 ? data.getUInt16(offset + 10) : 0;
+						for( y in 0...4 ) {
+							for( x in 0...4 ) {
+								var pixel = y * 4 + x;
+								var color;
+								if( format <= 3 ) {
+									var alpha = format == 2 ? ((data.get(offset + (pixel >> 1)) >> ((pixel & 1) * 4)) & 15) * 17 : dxtChannel(data, offset, pixel);
+									var index = (data.get(offset + 12 + y) >> (x * 2)) & 3;
+									color = dxtColor(c0, c1, alpha, index);
+								} else {
+									var r = dxtChannel(data, offset, pixel);
+									var g = format == 5 ? dxtChannel(data, offset + 8, pixel) : 0;
+									color = mkColor(r, g, 0, 255);
+								}
+								out.setInt32(((by * 4 + y) * width + bx * 4 + x) * 4, color);
+							}
 						}
-						ap = 0;
-						var c0 = data.get(index) | (data.get(index + 1) << 8);
-						index += 2;
-						var c1 = data.get(index) | (data.get(index + 1) << 8);
-						index += 2;
-						for (k in 0...4) {
-							var c = data.get(index++);
-							var t0 = c & 0x03;
-							var t1 = (c & 0x0C) >> 2;
-							var t2 = (c & 0x30) >> 4;
-							var t3 = (c & 0xC0) >> 6;
-							var w = write + k * width;
-							out.set(w++, dxtColor(c0, c1, alpha[ap++], t0));
-							out.set(w++, dxtColor(c0, c1, alpha[ap++], t1));
-							out.set(w++, dxtColor(c0, c1, alpha[ap++], t2));
-							out.set(w++, dxtColor(c0, c1, alpha[ap++], t3));
-						}
-						write += 4;
+						offset += blockSize;
 					}
-					write += 3 * width;
-				}
-				return true;
-			case 3:
-				for (y in 0...(height >> 2)) {
-					for (x in 0...(width >> 2)) {
-						var a0 = data.get(index++);
-						var a1 = data.get(index++);
-						var b0 = data.get(index) | (data.get(index + 1) << 8) | (data.get(index + 2) << 16);
-						index += 3;
-						var b1 = data.get(index) | (data.get(index + 1) << 8) | (data.get(index + 2) << 16);
-						index += 3;
-						alpha[0] = b0 & 0x07;
-						alpha[1] = (b0 >> 3) & 0x07;
-						alpha[2] = (b0 >> 6) & 0x07;
-						alpha[3] = (b0 >> 9) & 0x07;
-						alpha[4] = (b0 >> 12) & 0x07;
-						alpha[5] = (b0 >> 15) & 0x07;
-						alpha[6] = (b0 >> 18) & 0x07;
-						alpha[7] = (b0 >> 21) & 0x07;
-						alpha[8] = b1 & 0x07;
-						alpha[9] = (b1 >> 3) & 0x07;
-						alpha[10] = (b1 >> 6) & 0x07;
-						alpha[11] = (b1 >> 9) & 0x07;
-						alpha[12] = (b1 >> 12) & 0x07;
-						alpha[13] = (b1 >> 15) & 0x07;
-						alpha[14] = (b1 >> 18) & 0x07;
-						alpha[15] = (b1 >> 21) & 0x07;
-						var c0 = data.get(index) | (data.get(index + 1) << 8);
-						index += 2;
-						var c1 = data.get(index) | (data.get(index + 1) << 8);
-						index += 2;
-						var ap = 0;
-						for (k in 0...4) {
-							var c = data.get(index++);
-							var t0 = c & 0x03;
-							var t1 = (c & 0x0C) >> 2;
-							var t2 = (c & 0x30) >> 4;
-							var t3 = (c & 0xC0) >> 6;
-							var w = write + k * width;
-							out.set(w++, dxtColor(c0, c1, dxtAlpha(a0, a1, alpha[ap++]), t0));
-							out.set(w++, dxtColor(c0, c1, dxtAlpha(a0, a1, alpha[ap++]), t1));
-							out.set(w++, dxtColor(c0, c1, dxtAlpha(a0, a1, alpha[ap++]), t2));
-							out.set(w++, dxtColor(c0, c1, dxtAlpha(a0, a1, alpha[ap++]), t3));
-						}
-						write += 4;
-					}
-					write += 3 * width;
 				}
 				return true;
 			default:

@@ -91,6 +91,7 @@ class Data {
 			return;
 		}
 		var srcChannels = this.channels;
+		var downmix = srcChannels == 2 && channels == 1;
 		var commonChannels = channels < srcChannels ? channels : srcChannels;
 		var extraChannels  = channels - commonChannels;
 		var sval = 0., ival = 0;
@@ -120,6 +121,20 @@ class Data {
 					sval1 = input.getFloat(srcPos);
 					if( resample ) sval2 = input.getFloat(srcPos + bpp);
 					srcPos += 4;
+				}
+
+				if( downmix ) {
+					switch( sampleFormat ) {
+					case UI8:
+						sval1 = (sval1 + (input.get(srcPos) - 128) / 128.) * 0.5;
+						if( resample ) sval2 = (sval2 + (input.get(srcPos + bpp) - 128) / 128.) * 0.5;
+					case I16:
+						sval1 = (sval1 + sext16(input.getUInt16(srcPos)) / 0x8000) * 0.5;
+						if( resample ) sval2 = (sval2 + sext16(input.getUInt16(srcPos + bpp)) / 0x8000) * 0.5;
+					case F32:
+						sval1 = (sval1 + input.getFloat(srcPos)) * 0.5;
+						if( resample ) sval2 = (sval2 + input.getFloat(srcPos + bpp)) * 0.5;
+					}
 				}
 
 				sval = resample ? hxd.Math.lerp(sval1, sval2, offset) : sval1;

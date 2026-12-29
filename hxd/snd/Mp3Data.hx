@@ -10,7 +10,7 @@ class Mp3Data extends Data {
 
 	#if js
 	var buffer : haxe.io.Bytes;
-	var onEnd : Void -> Void;
+	var loadCallbacks : Array<Void -> Void> = [];
 	#elseif hl
 	var bytes : haxe.io.Bytes;
 	var frameOffsets:Array<Int>;
@@ -20,7 +20,6 @@ class Mp3Data extends Data {
 	var reader : Mp3File;
 	var frame : haxe.io.Bytes;
 	var currentFrame : Int;
-	var currentSample : Int;
 	#end
 
 	public function new( bytes : haxe.io.Bytes ) {
@@ -82,7 +81,6 @@ class Mp3Data extends Data {
 		}
 
 		this.frame = haxe.io.Bytes.alloc(1152*channels*4); // 2 channels, F32.
-		this.currentSample = -1;
 		this.currentFrame = -1;
 		this.reader = mp3_open();
 
@@ -97,7 +95,7 @@ class Mp3Data extends Data {
 	}
 
 	override public function load(onEnd:Void->Void) {
-		if( buffer != null ) onEnd() else this.onEnd = onEnd;
+		if( buffer != null ) onEnd() else loadCallbacks.push(onEnd);
 	}
 
 	function processBuffer( buf : js.html.audio.AudioBuffer ) {
@@ -106,22 +104,21 @@ class Mp3Data extends Data {
 
 		if( channels == 1 ) {
 			buffer = haxe.io.Bytes.ofData(left.buffer);
-			return;
+		} else {
+			var right = buf.numberOfChannels < 2 ? left : buf.getChannelData(1);
+			var join = new hxd.impl.TypedArray.Float32Array(left.length * 2);
+			var w = 0;
+			for( i in 0...buf.length ) {
+				join[w++] = left[i];
+				join[w++] = right[i];
+			}
+
+			buffer = haxe.io.Bytes.ofData(join.buffer);
 		}
 
-		var right = buf.numberOfChannels < 2 ? left : buf.getChannelData(1);
-		var join = new hxd.impl.TypedArray.Float32Array(left.length * 2);
-		var w = 0;
-		for( i in 0...buf.length ) {
-			join[w++] = left[i];
-			join[w++] = right[i];
-		}
-
- 		buffer = haxe.io.Bytes.ofData(join.buffer);
-		if( onEnd != null ) {
-			onEnd();
-			onEnd = null;
-		}
+		var callbacks = loadCallbacks;
+		loadCallbacks = [];
+		for( callback in callbacks ) callback();
 	}
 	#end
 
@@ -134,42 +131,18 @@ class Mp3Data extends Data {
 			out.blit(outPos, buffer, sampleStart * 4 * channels, sampleCount * 4 * channels);
 		}
 		#elseif hl
-		if ( currentSample != sampleStart ) {
-			var targetFrame = Math.floor(sampleStart / samplesPerFrame);
-			if ( targetFrame != currentFrame ) {
-				seekFrame(Math.floor(sampleStart / samplesPerFrame));
-			}
-			this.currentSample = sampleStart;
-		}
-		var frameStart = currentFrame * samplesPerFrame;
-		var writeSamples:Int, offset:Int;
-		// Fill out remaining of the frame.
-		if ( currentSample != frameStart ) {
-			writeSamples = samplesPerFrame - (currentSample - frameStart);
-			offset = (currentSample - frameStart) * 4 * channels;
-			out.blit(outPos, frame, offset, frame.length - offset);
-			outPos += frame.length - offset;
+		var bpp = getBytesPerSample();
+		while( sampleCount > 0 ) {
+			var targetFrame = Std.int(sampleStart / samplesPerFrame);
+			if( targetFrame != currentFrame )
+				seekFrame(targetFrame);
 
-			sampleCount -= writeSamples;
-			currentSample += writeSamples;
-			seekFrame(currentFrame + 1);
-		}
-		writeSamples = samplesPerFrame;
-		offset = samplesPerFrame * 4 * channels;
-		// Fill out frames that fit inside buffer
-		while ( sampleCount > writeSamples ) {
-			out.blit(outPos, frame, 0, frame.length);
-			outPos += offset;
-
-			sampleCount -= writeSamples;
-			currentSample += writeSamples;
-			seekFrame(currentFrame + 1);
-		}
-		// Fill beginning of the frame to the remainder of the buffer.
-		if ( sampleCount > 0 ) {
-			writeSamples = sampleCount;
-			out.blit(outPos, frame, 0, sampleCount * 4 * channels);
-			currentSample += sampleCount;
+			var frameOffset = sampleStart % samplesPerFrame;
+			var count = hxd.Math.imin(sampleCount, samplesPerFrame - frameOffset);
+			out.blit(outPos, frame, frameOffset * bpp, count * bpp);
+			outPos += count * bpp;
+			sampleStart += count;
+			sampleCount -= count;
 		}
 		#else
 		throw "MP3 decoding is not available for this platform";

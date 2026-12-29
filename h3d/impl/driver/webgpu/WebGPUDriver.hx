@@ -457,6 +457,24 @@ class WebGPUDriver extends Driver {
 		if(p != pixels) p.dispose();
 	}
 
+	#if js
+	private function uploadTextureVideoElement(t:h3d.mat.Texture, video:js.html.VideoElement, mipLevel:Int, side:Int) {
+		t.arrayBatchRevision++;
+		var d:TextureData = t.t;
+
+		// submit previous draws before changing a texture they could reference
+		if (encoder != null) {
+			finishPass();
+			device.queue.submit([encoder.finish()]);
+			encoder = device.createCommandEncoder();
+		}
+		device.queue.copyExternalImageToTexture(
+			{source:video, flipY:false},
+			{texture:d.tex, mipLevel:mipLevel, origin:{z:side}, colorSpace:srgb, premultipliedAlpha:false},
+			{width:video.videoWidth, height:video.videoHeight, depthOrArrayLayers:1});
+	}
+	#end
+
 	var mipLayout:GPUBindGroupLayout;
 	var mipPipelineLayout:GPUPipelineLayout;
 	var mipVertex:GPUShaderModule;

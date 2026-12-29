@@ -353,30 +353,13 @@ class Image extends Resource {
 				#if hl
 				if (fmt == null)
 					fmt = inf.pixelFormat;
-				if (getAnimationInfo() != null)
-					pixels = decodeAPNGFrame(bytes, inf.width, inf.height, fmt, index);
-				else
-					pixels = decodePNG(bytes, inf.width, inf.height, fmt);
+				pixels = decodePNG(bytes, inf.width, inf.height, fmt, getAnimationInfo() != null ? index : null);
 				if (pixels == null)
 					throw "Failed to decode PNG " + entry.path;
 				#else
 				var png = new format.png.Reader(new haxe.io.BytesInput(bytes));
 				png.checkCRC = false;
-				var pdata = png.read();
-				if (format.png.Tools.getHeader(pdata).color == ColIndexed) {
-					pixels = hxd.fmt.IndexedPng.decode(pdata);
-				} else {
-					pixels = Pixels.alloc(inf.width, inf.height, inf.pixelFormat);
-					switch (inf.pixelFormat) {
-						case BGRA:
-							format.png.Tools.extract32(pdata, pixels.bytes, false);
-						case R16U, RG16U, RGB16U, RGBA16U:
-							format.png.Tools.extract(pdata, pixels.bytes, inf.pixelFormat == RGBA16U && format.png.Tools.getHeader(pdata)
-								.color.match(ColTrue(false)));
-						default:
-							throw "No support to decode " + inf.pixelFormat + " on this platform (" + entry.path + ")";
-					}
-				}
+				pixels = hxd.fmt.Png.decode(png.read(), fmt);
 				#end
 			case Qoi:
 				if (index != 0)
@@ -564,7 +547,7 @@ class Image extends Resource {
 		return pix;
 	}
 
-	static function decodePNG(src:haxe.io.Bytes, width:Int, height:Int, requestedFmt:hxd.PixelFormat) {
+	static function decodePNG(src:haxe.io.Bytes, width:Int, height:Int, requestedFmt:hxd.PixelFormat, ?frameIndex:Int) {
 		var outFmt = requestedFmt;
 		var ifmt:format.hl.Native.PixelFormat = switch (requestedFmt) {
 			case RGBA: RGBA;
@@ -596,24 +579,10 @@ class Image extends Resource {
 			default:
 		}
 		var dst = haxe.io.Bytes.alloc(width * height * pxsize);
-		if (!format.hl.Native.decodePNG(src.getData(), src.length, dst.getData(), width, height, width * stride, ifmt, 0))
-			return null;
-		var pix = new hxd.Pixels(width, height, dst, outFmt);
-		return pix;
-	}
-
-	static function decodeAPNGFrame(src:haxe.io.Bytes, width:Int, height:Int, requestedFmt:hxd.PixelFormat, index:Int) {
-		var outFmt = requestedFmt;
-		var ifmt:Int = switch (requestedFmt) {
-			case RGBA: 7;
-			case BGRA: 8;
-			case ARGB: 10;
-			default:
-				outFmt = BGRA;
-				8;
-		};
-		var dst = haxe.io.Bytes.alloc(width * height * 4);
-		if (!pngAPNGDecodeFrame(src.getData(), src.length, dst.getData(), width, height, width * 4, ifmt, 0, index))
+		var decoded = frameIndex == null ?
+			format.hl.Native.decodePNG(src.getData(), src.length, dst.getData(), width, height, width * stride, ifmt, 0) :
+			pngAPNGDecodeFrame(src.getData(), src.length, dst.getData(), width, height, width * stride, cast ifmt, 0, frameIndex);
+		if (!decoded)
 			return null;
 		return new hxd.Pixels(width, height, dst, outFmt);
 	}
@@ -652,6 +621,9 @@ class Image extends Resource {
 			inf = prevInfo;
 			return;
 		}
+		animationInfo = null;
+		animationInfoChecked = false;
+		frameDelays = null;
 		if (stream != null)
 			stream.cancel();
 		updateStream();

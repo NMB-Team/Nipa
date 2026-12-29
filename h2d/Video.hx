@@ -32,7 +32,7 @@ class Video extends Drawable {
 	#elseif js
 	var texture : h3d.mat.Texture;
 	var frameVersion = -1;
-	#if dx12
+	#if (dx12 && !gfx_webgpu)
 	var videoContext : js.html.CanvasRenderingContext2D;
 	#end
 	#end
@@ -172,7 +172,7 @@ class Video extends Drawable {
 		}
 
 		frameVersion = -1;
-		#if dx12
+		#if (dx12 && !gfx_webgpu)
 		videoContext = null;
 		#end
 		#end
@@ -365,12 +365,17 @@ class Video extends Drawable {
 			if (texture != null)
 				texture.dispose();
 
+			#if gfx_webgpu
+			// external image copies require render attachment usage
+			texture = new h3d.mat.Texture(videoWidth, videoHeight, [Dynamic, Target]);
+			#else
 			texture = new h3d.mat.Texture(videoWidth, videoHeight, [Dynamic]);
+			#end
 			tile = Tile.fromTexture(texture);
 			invalidateCullingBounds();
 		}
 
-		#if dx12
+		#if (dx12 && !gfx_webgpu)
 		if (videoContext == null || videoContext.canvas.width != videoWidth || videoContext.canvas.height != videoHeight) {
 			final canvas = js.Browser.document.createCanvasElement();
 			canvas.width = videoWidth;
@@ -386,7 +391,11 @@ class Video extends Drawable {
 		texture.checkSize(videoWidth, videoHeight, 0);
 
 		final driver = @:privateAccess texture.mem.driver;
+		#if gfx_webgpu
+		@:privateAccess cast(driver, h3d.impl.driver.webgpu.WebGPUDriver).uploadTextureVideoElement(texture, instance.element, 0, 0);
+		#else
 		@:privateAccess cast(driver, h3d.impl.driver.opengl.OpenGLDriver).uploadTextureVideoElement(texture, instance.element, 0, 0);
+		#end
 		texture.flags.set(WasCleared);
 		driver.checkMipMapGen(texture, 0, 0);
 		#end
