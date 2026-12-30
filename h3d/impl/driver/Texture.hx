@@ -2,7 +2,7 @@ package h3d.impl.driver;
 
 #if macro
 typedef Texture = {};
-#elseif (gfx_webgpu && (js || (hl && bael)))
+#elseif (js && gfx_webgpu)
 typedef Texture = Dynamic;
 #elseif (js && dx12)
 typedef Texture = h3d.impl.driver.dx12.js.JSDriver.TextureData;

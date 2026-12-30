@@ -10,7 +10,7 @@ The engine gives you a different place to start depending on what you're buildin
 - **3D:** Use `h3d` for meshes, materials, lights, and shadows. Start with the PBR renderer, or write your own passes. Nipa can cull and draw batches on the GPU on backends with the required features.
 - **Shaders:** Write shaders in HXSL alongside your Haxe code. Set parameters from the game and use shaders for materials, post-processing, or compute work.
 
-Browser builds use JavaScript and WebGL. Native builds pair [MintaVM](https://github.com/NMB-Team/MintaVM) with [Bael](https://github.com/NMB-Team/Bael) for windowing and graphics. Both targets use Bael's audio API; the browser uses WebAudio and needs only Bael's Haxe sources, not MintaVM or native binaries.
+Browser builds use JavaScript with WebGL or WebGPU. Native builds pair [MintaVM](https://github.com/NMB-Team/MintaVM) with [Bael](https://github.com/NMB-Team/Bael) for windowing and graphics. Both targets use Bael's audio API; the browser uses WebAudio and needs only Bael's Haxe sources, not MintaVM or native binaries.
 
 ## Run your first sample
 
@@ -27,7 +27,7 @@ cd build/base2D
 haxe base2D_js.hxml
 ```
 
-Open `index.html` in a WebGL-capable browser. If your browser blocks local files, serve that directory over HTTP. [Base2D.hx](samples/Base2D.hx) puts the Haxe logo and some text on screen. [Base3D.hx](samples/Base3D.hx) is the next stop if you want to work with a 3D scene, and [Pbr.hx](samples/Pbr.hx) shows the PBR renderer.
+Open `index.html` in a WebGL-capable browser. To use WebGPU instead, compile with `haxe base2D_js.hxml -D gfx_webgpu` and serve the page from localhost or HTTPS in a WebGPU-capable browser. WebGPU is available only on the JavaScript target. If your browser blocks local files, serve that directory over HTTP. [Base2D.hx](samples/Base2D.hx) puts the Haxe logo and some text on screen. [Base3D.hx](samples/Base3D.hx) is the next stop if you want to work with a 3D scene, and [Pbr.hx](samples/Pbr.hx) shows the PBR renderer.
 
 ## Run on a native backend
 

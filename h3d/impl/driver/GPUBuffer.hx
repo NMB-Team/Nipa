@@ -2,7 +2,7 @@ package h3d.impl.driver;
 
 #if macro
 typedef GPUBuffer = {};
-#elseif (gfx_webgpu && (js || (hl && bael)))
+#elseif (js && gfx_webgpu)
 typedef GPUBuffer = Dynamic;
 #elseif (js && dx12)
 typedef GPUBuffer = h3d.impl.driver.dx12.js.JSDriver.BufferData;

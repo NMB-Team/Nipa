@@ -1,11 +1,7 @@
 package h3d.impl.driver.webgpu;
 
-#if (gfx_webgpu && (js || (hl && bael)))
-#if js
+#if (js && gfx_webgpu)
 import bael.webgpu.BrowserDevice;
-#else
-import bael.webgpu.NativeGpuApi.Device as BrowserDevice;
-#end
 import bael.webgpu.WebGpuApi;
 import h3d.impl.driver.Driver;
 import h3d.impl.driver.Feature;
@@ -100,9 +96,6 @@ class WebGPUDriver extends Driver {
 	var disposed = true;
 	var lost = false;
 	var clearPending = false;
-	#if hl
-	var inFlight:Array<{retired:Array<{function destroy():Void;}>, pages:Array<UniformPage>}> = [];
-	#end
 	var streams:Array<VertexStream> = [];
 	var streamMapping:Array<BufferMapping>;
 	var streamFormat:BufferFormat;
@@ -128,12 +121,9 @@ class WebGPUDriver extends Driver {
 	var depthBias = 0.0;
 	var slopeBias = 0.0;
 
-	var headless:Bool;
-
-	public function new(headless = false) { this.headless = headless; }
+	public function new() {}
 
 	override function init(onCreate:Bool->Void, forceSoftware = false) {
-		#if js
 		var canvas = @:privateAccess hxd.Window.getInstance().canvas;
 		BrowserDevice.request(canvas, forceSoftware).then(s -> {
 			surface = s;
@@ -146,12 +136,6 @@ class WebGPUDriver extends Driver {
 			untyped device.addEventListener("uncapturederror", e -> js.Browser.console.error("WebGPU: " + e.error.message));
 			onCreate(false);
 		}, err -> js.Browser.console.error("WebGPU initialization failed: " + err));
-		#else
-		surface = BrowserDevice.open(headless ? null : @:privateAccess hxd.Window.getInstance().window,forceSoftware);
-		device = surface;
-		disposed = false;
-		haxe.Timer.delay(onCreate.bind(false),1);
-		#end
 	}
 
 	override function isDisposed() return disposed || lost;
@@ -160,19 +144,15 @@ class WebGPUDriver extends Driver {
 
 	override function getRendererName(includeHardwareVersion = true) {
 		if(surface == null) return "WebGPU";
-		 #if js
 		var info:Dynamic = untyped surface.adapter.info;
 
 		return info == null ? "WebGPU" : info.description;
-		#else
-		return surface.software ? "WebGPU (software)" : "WebGPU";
-		#end
 	}
 
 	override function hasFeature(f:Feature):Bool {
 		return switch(f) {
 			case StandardDerivatives | FloatTextures | AllocDepthBuffer | MultipleRenderTargets | SRGBTextures | ShaderModel3 | DepthTextureArray: true;
-			case HardwareAccelerated: surface != null && #if js !surface.adapter.isFallbackAdapter #else !surface.software #end;
+			case HardwareAccelerated: surface != null && !surface.adapter.isFallbackAdapter;
 			default: false;
 		};
 	}
@@ -181,7 +161,7 @@ class WebGPUDriver extends Driver {
 		if(disposed) return;
 		screenWidth = width;
 		screenHeight = height;
-		#if js surface.resize(width,height); #else surface.configure(width,height); #end
+		surface.resize(width,height);
 		if(defaultDepth != null) {
 			disposeTexture(defaultDepth);
 			defaultDepth.width = width;
@@ -239,15 +219,15 @@ class WebGPUDriver extends Driver {
 		if(renderPass != null) return;
 		if(passDesc == null) throw "WebGPU: no render target";
 		renderPass = encoder.beginRenderPass(passDesc);
-		for(c in passDesc.colorAttachments) { c.loadOp = Load; c.clearValue = #if js js.Lib.undefined #else null #end; }
+		for(c in passDesc.colorAttachments) { c.loadOp = Load; c.clearValue = js.Lib.undefined; }
 		var d = passDesc.depthStencilAttachment;
 		if(d != null) {
 			if(!depthReadOnly) {
 				d.depthLoadOp = Load;
-				d.depthClearValue = #if js js.Lib.undefined #else null #end;
+				d.depthClearValue = js.Lib.undefined;
 				if(depthFormat == Depth24plus_stencil8 || depthFormat == Depth32float_stencil8) {
 					d.stencilLoadOp = Load;
-					d.stencilClearValue = #if js js.Lib.undefined #else null #end;
+					d.stencilClearValue = js.Lib.undefined;
 				}
 			}
 		}
@@ -267,7 +247,6 @@ class WebGPUDriver extends Driver {
 		pages = [];
 
 		// wait for pending GPU reads before reusing upload storage
-		#if js
 		device.queue.onSubmittedWorkDone().then(_ -> {
 			for(r in retired) r.destroy();
 			for(p in used) {
@@ -277,41 +256,11 @@ class WebGPUDriver extends Driver {
 			for(r in retired) r.destroy();
 			for(p in used) p.buffer.destroy();
 		});
-		#else
-		inFlight.push({retired:retired,pages:used});
-		#end
 	}
 
 	override function end() submit();
 
-	override function present() {
-		submit();
-		#if hl
-		if(screen != null) {
-			surface.present();
-			if(!headless) screen.destroy();
-			screen = null;
-		}
-		#end
-	}
-	#if hl
-	function pollCompleted(wait = false) {
-		if(device != null && device.poll(wait)) {
-			for(batch in inFlight) {
-				for(r in batch.retired) r.destroy();
-				for(p in batch.pages) {if(freePages.length>=8)p.buffer.destroy();else {p.used=0;freePages.push(p);}}
-			}
-
-			inFlight = [];
-		}
-	}
-
-	override function isFrameReady() {
-		pollCompleted();
-
-		return !disposed && inFlight.length < 3;
-	}
-	#end
+	override function present() submit();
 
 	function retire(v:{function destroy():Void;}) {
 		if(encoder == null) v.destroy(); else pendingFree.push(v);
@@ -320,7 +269,6 @@ class WebGPUDriver extends Driver {
 	override function dispose() {
 		if(disposed) return;
 		submit();
-		#if hl pollCompleted(true); #end
 		disposed = true;
 		for(p in freePages) p.buffer.destroy();
 		freePages = [];
@@ -335,7 +283,7 @@ class WebGPUDriver extends Driver {
 		streamLayout = "";
 		streams.resize(0);
 		resetPassState();
-		#if js surface.dispose(); #else surface.destroy(); #end
+		surface.dispose();
 	}
 
 	function view(t:h3d.mat.Texture,layer:Int,mip:Int):GPUTextureView {
@@ -503,11 +451,10 @@ class WebGPUDriver extends Driver {
 
 		// submit previous draws before changing a texture they could reference
 		if(renderPass != null || clearPending) {finishPass(); device.queue.submit([encoder.finish()]); encoder = device.createCommandEncoder();}
-		device.queue.writeTexture({texture:d.tex,mipLevel:mipLevel,origin:{z:side}}, #if js p.bytes.getData() #else p.bytes #end,{offset:p.offset,bytesPerRow:stride,rowsPerImage:p.height},{width:p.width,height:p.height,depthOrArrayLayers:1});
+		device.queue.writeTexture({texture:d.tex,mipLevel:mipLevel,origin:{z:side}}, p.bytes.getData(),{offset:p.offset,bytesPerRow:stride,rowsPerImage:p.height},{width:p.width,height:p.height,depthOrArrayLayers:1});
 		if(p != pixels) p.dispose();
 	}
 
-	#if js
 	private function uploadTextureVideoElement(t:h3d.mat.Texture, video:js.html.VideoElement, mipLevel:Int, side:Int) {
 		t.arrayBatchRevision++;
 		var d:TextureData = t.t;
@@ -523,7 +470,6 @@ class WebGPUDriver extends Driver {
 			{texture:d.tex, mipLevel:mipLevel, origin:{z:side}, colorSpace:srgb, premultipliedAlpha:false},
 			{width:video.videoWidth, height:video.videoHeight, depthOrArrayLayers:1});
 	}
-	#end
 
 	var mipLayout:GPUBindGroupLayout;
 	var mipPipelineLayout:GPUPipelineLayout;
@@ -545,7 +491,7 @@ class WebGPUDriver extends Driver {
 			mipIndices = device.createBuffer({size:8,usage:(INDEX:GPUBufferUsageFlags)|COPY_DST});
 
 			var bytes = haxe.io.Bytes.alloc(8);bytes.setUInt16(2,1);bytes.setUInt16(4,2);
-			device.queue.writeBuffer(mipIndices,0,#if js bytes.getData() #else bytes #end);
+			device.queue.writeBuffer(mipIndices,0,bytes.getData());
 		}
 
 		var d:TextureData = t.t;
@@ -604,28 +550,19 @@ class WebGPUDriver extends Driver {
 			finishPass();
 
 			var copy = device.createBuffer({size:size,usage:COPY_SRC,mappedAtCreation:true});
-			#if js
 			new js.lib.Uint8Array(copy.getMappedRange()).set(new js.lib.Uint8Array(bytes.getData(),src,size));
 			copy.unmap();
-			#else
-			copy.writeMapped(bytes.sub(src,size));
-			#end
 			encoder.copyBufferToBuffer(copy,0,d.buf,offset,size);
 			pendingFree.push(copy);
-		} else device.queue.writeBuffer(d.buf,offset,#if js new js.lib.Uint8Array(bytes.getData(),src,size) #else bytes.sub(src,size) #end);
+		} else device.queue.writeBuffer(d.buf,offset,new js.lib.Uint8Array(bytes.getData(),src,size));
 	}
 
 	override function uploadBufferBytes(b:h3d.Buffer,startVertex:Int,vertexCount:Int,buf:haxe.io.Bytes,bufPos:Int)
 		writeBuffer(b,startVertex*b.format.strideBytes,buf,bufPos,vertexCount*b.format.strideBytes);
 
 	override function uploadBufferData(b:h3d.Buffer,startVertex:Int,vertexCount:Int,buf:hxd.FloatBuffer,bufPos:Int) {
-		#if js
 		var arr:js.lib.Float32Array = buf.getNative();
 		writeBuffer(b,startVertex*b.format.strideBytes,haxe.io.Bytes.ofData(arr.buffer),arr.byteOffset+bufPos*4,vertexCount*b.format.strideBytes);
-		#else
-		var bytes = @:privateAccess new haxe.io.Bytes(hl.Bytes.getArray(buf.getNative()),buf.length*4);
-		writeBuffer(b,startVertex*b.format.strideBytes,bytes,bufPos*4,vertexCount*b.format.strideBytes);
-		#end
 	}
 
 	override function uploadIndexData(b:h3d.Buffer,startIndice:Int,indiceCount:Int,buf:hxd.IndexBuffer,bufPos:Int) {
@@ -714,7 +651,7 @@ class WebGPUDriver extends Driver {
 	override function setDepthBias(depthBias:Float,slopeScaledBias:Float) { this.depthBias = depthBias; slopeBias = slopeScaledBias; }
 
 	function uniform(data:hxd.impl.TypedArray.Float32Array,size:Int):{page:UniformPage,offset:Int} {
-		var alignment = #if js Std.int(device.limits.minUniformBufferOffsetAlignment) #else device.alignment #end;
+		var alignment = Std.int(device.limits.minUniformBufferOffsetAlignment);
 		var page = pages.length == 0 ? null : pages[pages.length-1];
 		var pos = page == null ? 0 : (page.used+alignment-1)&~(alignment-1);
 		if(page == null || pos+size > page.buffer.size) {
@@ -727,7 +664,7 @@ class WebGPUDriver extends Driver {
 			pages.push(page); pos = 0;
 		}
 
-		device.queue.writeBuffer(page.buffer,pos,#if js new js.lib.Float32Array(data.buffer,data.byteOffset,size>>2) #else @:privateAccess new haxe.io.Bytes(hl.Bytes.getArray(data.toData()),size) #end);
+		device.queue.writeBuffer(page.buffer,pos,new js.lib.Float32Array(data.buffer,data.byteOffset,size>>2));
 		page.used = pos+size;
 
 		return {page:page,offset:pos};
@@ -940,7 +877,7 @@ class WebGPUDriver extends Driver {
 		var p = current.pipelines.get(key);
 		if(p == null) {
 			var layouts:Array<GPUVertexBufferLayout> = [for(s in streams) {arrayStride:s.stride,attributes:s.attributes}];
-			var targets:Array<GPUColorTargetState> = [for(f in colorFormats) {format:f,writeMask:pass.colorMask,blend:pass.blendSrc == One && pass.blendDst == Zero && pass.blendAlphaSrc == One && pass.blendAlphaDst == Zero && pass.blendOp == Add && pass.blendAlphaOp == Add ? #if js js.Lib.undefined #else null #end : {color:{operation:OP[pass.blendOp.getIndex()],srcFactor:BLEND[pass.blendSrc.getIndex()],dstFactor:BLEND[pass.blendDst.getIndex()]},alpha:{operation:OP[pass.blendAlphaOp.getIndex()],srcFactor:BLEND[pass.blendAlphaSrc.getIndex()],dstFactor:BLEND[pass.blendAlphaDst.getIndex()]}}}];
+			var targets:Array<GPUColorTargetState> = [for(f in colorFormats) {format:f,writeMask:pass.colorMask,blend:pass.blendSrc == One && pass.blendDst == Zero && pass.blendAlphaSrc == One && pass.blendAlphaDst == Zero && pass.blendOp == Add && pass.blendAlphaOp == Add ? js.Lib.undefined : {color:{operation:OP[pass.blendOp.getIndex()],srcFactor:BLEND[pass.blendSrc.getIndex()],dstFactor:BLEND[pass.blendDst.getIndex()]},alpha:{operation:OP[pass.blendAlphaOp.getIndex()],srcFactor:BLEND[pass.blendAlphaSrc.getIndex()],dstFactor:BLEND[pass.blendAlphaDst.getIndex()]}}}];
 			var desc:GPURenderPipelineDescriptor = {layout:current.layout,vertex:{module:current.vertex.module,entryPoint:"main",buffers:layouts},fragment:{module:current.fragment.module,entryPoint:"main",targets:targets},primitive:{topology:Triangle_list,frontFace:CW,cullMode:switch(pass.culling){case Back:Back;case Front:Front;default:None;}}};
 			if(depthFormat != null) {
 				desc.depthStencil = {format:depthFormat,depthWriteEnabled:pass.depthWrite && !depthReadOnly,depthCompare:CMP[pass.depthTest.getIndex()],depthBias:Std.int(depthBias),depthBiasSlopeScale:slopeBias};
@@ -1013,30 +950,18 @@ class WebGPUDriver extends Driver {
 	}
 
 	override function readBufferBytes(b:h3d.Buffer,startVertex:Int,vertexCount:Int,buf:haxe.io.Bytes,bufPos:Int) {
-		#if hl
-		var r=bufferReadback(b,startVertex,vertexCount);
-		var bytes=haxe.io.Bytes.alloc(r.staging.size);
-		if(!device.readBuffer(r.staging,bytes)){r.staging.destroy();throw "WebGPU buffer readback failed";}
-		buf.blit(bufPos,bytes,r.offset,r.size);r.staging.destroy();
-		#else
 		throw "WebGPU browser buffer readback is asynchronous";
-		#end
 	}
 
 	override function readBufferBytesAsync(b:h3d.Buffer,startVertex:Int,vertexCount:Int,buf:haxe.io.Bytes,bufPos:Int,callback:Void->Void) {
-		#if js
 		var r=bufferReadback(b,startVertex,vertexCount);
 		r.staging.mapAsync(READ).then(_ -> {
 			var bytes=haxe.io.Bytes.ofData(r.staging.getMappedRange());
 			buf.blit(bufPos,bytes,r.offset,r.size);
 			r.staging.unmap();r.staging.destroy();callback();
 		},err -> { r.staging.destroy(); throw err; });
-		#else
-		readBufferBytes(b,startVertex,vertexCount,buf,bufPos);callback();
-		#end
 	}
 
-	#if js
 	override function capturePixelsAsync(tex:h3d.mat.Texture,layer:Int,mipLevel:Int,callback:hxd.Pixels->Void,?region:h2d.col.IBounds) {
 		if(tex.isDepth() || mipLevel < 0 || mipLevel >= tex.mipLevels || layer < 0 || layer >= tex.layerCount)
 			throw "WebGPU: invalid color texture readback";
@@ -1066,55 +991,7 @@ class WebGPUDriver extends Driver {
 			callback(p);
 		},err -> {staging.destroy();throw err;});
 	}
-	#end
 
-	#if hl
-	function readTexture(tex:GPUTexture,w:Int,h:Int,format:hxd.PixelFormat,mip=0,layer=0,x=0,y=0):hxd.Pixels {
-		var stride = hxd.Pixels.calcStride(w,format);
-		var row = (stride+255)&~255;
-		var staging = device.createBuffer({size:row*h,usage:(MAP_READ:GPUBufferUsageFlags)|COPY_DST});
-		var active = encoder != null;
-		if(active) finishPass(); else encoder = device.createCommandEncoder();
-		encoder.copyTextureToBuffer(tex,staging,w,h,row,mip,layer,x,y);
-		device.queue.submit([encoder.finish()]);
-		encoder = active ? device.createCommandEncoder() : null;
-
-		var data = haxe.io.Bytes.alloc(row*h);
-		if(!device.readBuffer(staging,data)) {staging.destroy();throw "WebGPU readback failed";}
-		staging.destroy();
-
-		var pixels = hxd.Pixels.alloc(w,h,format);
-		for(y in 0...h) pixels.bytes.blit(y*stride,data,y*row,stride);
-
-		return pixels;
-	}
-
-	override function capturePixels(tex:h3d.mat.Texture,layer:Int,mipLevel:Int,?region:h2d.col.IBounds):hxd.Pixels {
-		if(tex.isDepth() || mipLevel < 0 || mipLevel >= tex.mipLevels || layer < 0 || layer >= tex.layerCount)
-			throw "WebGPU: invalid color texture readback";
-
-		var d:TextureData = tex.t;
-		var w = Std.int(Math.max(1,tex.width >> mipLevel));
-		var h = Std.int(Math.max(1,tex.height >> mipLevel));
-		var x=0,y=0;
-		if(region != null) {
-			x=Std.int(Math.max(0,region.xMin));y=Std.int(Math.max(0,region.yMin));
-			w=Std.int(Math.min(w,region.xMax))-x;h=Std.int(Math.min(h,region.yMax))-y;
-			if(w <= 0 || h <= 0)throw "WebGPU: empty readback region";
-		}
-
-		return readTexture(d.tex,w,h,tex.format,mipLevel,layer,x,y);
-	}
-
-	override function captureRenderBuffer(pixels:hxd.Pixels) {
-		if(screen == null) throw "WebGPU: no acquired render buffer";
-
-		var p = readTexture(screen,screenWidth,screenHeight,surface.format == Bgra8unorm ? BGRA : RGBA);
-		p.convert(pixels.format);
-		pixels.bytes.blit(pixels.offset,p.bytes,p.offset,p.bytes.length-p.offset);
-		p.dispose();
-	}
-	#end
 
 	override function draw(ibuf:h3d.Buffer,startIndex:Int,ntriangles:Int) {
 		if(pass.culling == Both || zone[2] == 0 || zone[3] == 0) return;

@@ -59,7 +59,9 @@ class CacheFile extends Cache {
 			case hxd.GraphicsDriverApi.Dx11: "directx";
 			case hxd.GraphicsDriverApi.Vulkan: "vulkan";
 			case hxd.GraphicsDriverApi.Metal: "metal";
+			#if js
 			case hxd.GraphicsDriverApi.WebGPU: "webgpu";
+			#end
 			case hxd.GraphicsDriverApi.OpenGL | hxd.GraphicsDriverApi.Auto: "gl";
 		}
 		#elseif hlnx

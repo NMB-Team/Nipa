@@ -7,5 +7,7 @@ enum abstract GraphicsDriverApi(String) from String to String {
 	final Vulkan = "vulkan";
 	final Metal = "metal";
 	final OpenGL = "opengl";
+	#if js
 	final WebGPU = "webgpu";
+	#end
 }

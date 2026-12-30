@@ -1,5 +1,9 @@
 package hxd;
 
+#if (!js && !macro && (gfx_webgpu || default_gfx_webgpu))
+#error "WebGPU is only available on the JavaScript target"
+#end
+
 #if (hl && bael)
 import bael.GraphicsDriver as BaelGraphicsDriver;
 #end
@@ -8,6 +12,9 @@ final class GraphicsDriverConfig {
 	static var current:GraphicsDriverApi = Auto;
 
 	public static function setCurrent(api:GraphicsDriverApi):Void {
+		#if !js
+		if (api == "webgpu") throw "WebGPU is only available on the JavaScript target";
+		#end
 		current = api;
 	}
 
@@ -31,7 +38,7 @@ final class GraphicsDriverConfig {
 	}
 
 	public static function getDefault():GraphicsDriverApi {
-		#if (gfx_webgpu && (js || default_gfx_webgpu || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_opengl)))
+		#if (js && gfx_webgpu)
 		return WebGPU;
 		#elseif (gfx_metal && default_gfx_metal)
 		return Metal;
@@ -61,7 +68,6 @@ final class GraphicsDriverConfig {
 	public static function getBaelPreferred():BaelGraphicsDriver {
 		return switch (getCurrentOrDefault()) {
 			case OpenGL | Auto: OpenGL;
-			case WebGPU: WebGPU;
 			case Metal: Metal;
 			case Vulkan: Vulkan;
 			case Dx11: D3D11;
@@ -72,10 +78,7 @@ final class GraphicsDriverConfig {
 	@:noCompletion
 	public static function getBaelSupported():Array<BaelGraphicsDriver> {
 		final supported = [];
-		#if gfx_webgpu
-		supported.push(WebGPU);
-		#end
-		#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal && !gfx_webgpu))
+		#if (gfx_opengl || (!gfx_dx11 && !gfx_dx12 && !gfx_vulkan && !gfx_metal))
 		supported.push(OpenGL);
 		#end
 		#if gfx_metal
@@ -101,8 +104,8 @@ final class GraphicsDriverConfig {
 			case D3D11: Dx11;
 			case D3D12: Dx12;
 			case Metal: Metal;
-			case WebGPU: WebGPU;
 			case None: Auto;
+			default: throw "Unsupported Bael graphics driver: " + driver;
 		};
 	}
 	#end
